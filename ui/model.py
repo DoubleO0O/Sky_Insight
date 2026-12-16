@@ -67,6 +67,8 @@ class ProcessTable:
         self.frozen = False
         self.hold_order = False
         self.query = ""
+        self.view = "tasks"
+        self.collapsed = set()
         self.sort = "cpu"
         self.descending = True
         self.normalized = False
@@ -89,6 +91,7 @@ class ProcessTable:
             self.order.clear()
             self._retired.clear()
             self.trace.clear()
+            self.collapsed.clear()
             self.selected = self.locked = None
         before, self.frame = self.live, frame
         self.live = {identity(frame, p): p for p in frame["processes"]}
@@ -114,7 +117,44 @@ class ProcessTable:
 
     def matches(self, row):
         query = self.query.strip().casefold()
-        return not query or query in row["name"].casefold() or query in str(row["pid"])
+        if not query:
+            return True
+        from groups import display_name
+        application = display_name(row["scope"]).casefold() if row.get("scope") else ""
+        for word in query.split():
+            if word.startswith("uid:"):
+                if word[4:] != str(row["uid"]):
+                    return False
+            elif word.startswith("state:"):
+                if word[6:] not in (row["state"].casefold(), STATES.get(row["state"])):
+                    return False
+            elif word.startswith("pid:"):
+                if word[4:] != str(row["pid"]):
+                    return False
+            elif (word not in row["name"].casefold() and word not in str(row["pid"])
+                  and word not in application):
+                return False
+        return True
+
+    def set_view(self, view):
+        if view not in ("tasks", "tree", "apps"):
+            raise ValueError("unknown process view")
+        self.view = view
+        self.order.clear()
+        self.collapsed.clear()
+        if self.selected and self.selected[1] == "app":
+            self.selected = None
+        self.rebuild()
+
+    def expand_or_collapse(self, index):
+        if not 0 <= index < len(self.rows):
+            return False
+        row = self.rows[index]
+        if not (row.get("group") or row.get("expandable")):
+            return False
+        self.collapsed.symmetric_difference_update({self.order[index]})
+        self.rebuild()
+        return True
 
     def rebuild(self):
         if not self.hold_order:
@@ -123,12 +163,22 @@ class ProcessTable:
         records = {**self._retired, **self.live}
         visible = {k: v for k, v in records.items() if self.matches(v)}
         sorted_keys = sorted(visible, key=lambda k: sort_key(visible[k], self.sort, self.descending))
+        sorted_keys.sort(key=lambda k: k not in self.pins)
+        if self.view != "tasks":
+            from groups import application_rows, tree_rows
+            assemble = application_rows if self.view == "apps" else tree_rows
+            rendered = assemble(visible, sorted_keys, self.collapsed)
+            visible = dict(rendered)
+            sorted_keys = list(visible)
+            if not self.query:
+                active_apps = {(k[0], "app", p["uid"], p["scope"]) for k, p in self.live.items() if p.get("scope")}
+                self.collapsed.intersection_update(self.live.keys() | active_apps)
         if self.hold_order:
             old = [k for k in self.order if k in visible]
             retained = set(old)
             order = old + [k for k in sorted_keys if k not in retained]
         else:
-            order = sorted(sorted_keys, key=lambda k: k not in self.pins)
+            order = sorted_keys
             if self.locked in visible and self.locked in self.order:
                 anchor = self.order.index(self.locked)
                 order.remove(self.locked)
@@ -157,8 +207,21 @@ class ProcessTable:
 
     def fields(self, i):
         row, key = self.rows[i], self.order[i]
+        if row.get("group"):
+            mark = "▸  " if key in self.collapsed else "▾  "
+            return (mark + row["name"], "—", f"{row['members']} 个进程",
+                    percent(item_cpu(row, len(self.frame["cores"]), self.normalized)),
+                    "不合计 RSS", str(row["threads"]), str(row["uid"]), "—", "—", "—")
         state = "已退出" if row.get("exited") else STATES.get(row["state"], row["state"])
         prefix = ("★  " if key in self.pins else "") + ("◆  " if key == self.locked else "")
+        if self.view != "tasks":
+            prefix = "    " * min(8, row.get("depth", 0)) + prefix
+            if row.get("expandable"):
+                prefix += "▸  " if key in self.collapsed else "▾  "
+            elif row.get("unattributed") and not row.get("exited"):
+                prefix += "归属未知 · "
+            elif row.get("depth"):
+                prefix += "└  "
         return (prefix + row["name"], str(row["pid"]), state,
                 percent(item_cpu(row, len(self.frame["cores"]), self.normalized)),
                 size(row["rss"], self.binary), str(row["threads"]),

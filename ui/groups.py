@@ -1,0 +1,82 @@
+"""Present applications and process ancestry without introducing action targets."""
+
+import re
+from collections import defaultdict
+
+
+def display_name(scope):
+    unit = scope.rsplit("/", 1)[-1].removeprefix("app-")
+    if unit.endswith(".scope"):
+        unit = unit[:-6].rsplit("-", 1)[0]
+    else:
+        unit = unit.removesuffix(".service").split("@", 1)[0]
+    return re.sub(r"\\x2[dD]", "-", unit)
+
+
+def application_rows(records, ordered, collapsed):
+    groups = {}
+    for key in ordered:
+        task = records[key]
+        scope = task.get("scope")
+        uid = task.get("uid")
+        if task.get("exited") or not scope or uid is None:
+            groups[key] = [key]
+        else:
+            groups.setdefault((key[0], "app", uid, scope), []).append(key)
+
+    result = []
+    for key, members in groups.items():
+        if key[1] != "app":
+            result.append((key, dict(records[key], unattributed=True)))
+            continue
+        usage = [records[k].get("cpu") for k in members]
+        total = sum(usage) if None not in usage else None
+        result.append(
+            (
+                key,
+                {
+                    "name": display_name(key[3]),
+                    "uid": key[2],
+                    "scope": key[3],
+                    "members": len(members),
+                    "group": True,
+                    "rss": None,
+                    "cpu": total,
+                    "threads": sum(records[k]["threads"] for k in members),
+                },
+            )
+        )
+        if key not in collapsed:
+            result.extend((k, dict(records[k], depth=1)) for k in members)
+    return result
+
+
+def tree_rows(records, ordered, collapsed):
+    """Walk iteratively. Incomplete ancestry and even cycles must not lose rows."""
+    by_pid = {records[k]["pid"]: k for k in ordered if not records[k].get("exited")}
+    children = defaultdict(list)
+    roots = []
+    for key in ordered:
+        task = records[key]
+        parent = by_pid.get(task["parent"])
+        if parent is None or parent == key or task.get("exited") or parent[2] > key[2]:
+            roots.append(key)
+        else:
+            children[parent].append(key)
+    rows = []
+    seen = set()
+    for root in [*roots, *ordered]:
+        if root in seen:
+            continue
+        stack = [(root, 0, True)]
+        while stack:
+            key, depth, visible = stack.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            descendants = children.get(key, ())
+            if visible:
+                rows.append((key, dict(records[key], depth=depth, expandable=bool(descendants))))
+            expanded = visible and key not in collapsed
+            stack.extend((child, depth + 1, expanded) for child in reversed(descendants))
+    return rows

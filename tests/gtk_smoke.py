@@ -128,6 +128,12 @@ def steps():
     yield 300
     check(len(app.table.live) > 1 and all(p["pid"] != child.pid for p in app.table.live.values()), "worker no longer appears live")
     if not emergency:
+        for view, index in (("apps", 1), ("tree", 2), ("tasks", 0)):
+            app.process_view.set_selected(index)
+            yield 150
+            check(app.table.view == view and len(app.table.rows) >= len(app.table.live),
+                  "all visible processes retained in " + view)
+            snapshot("tasks-" + view)
         key("ctrl+4")
         yield 350
         check(app.current_page == "devices" and len(app.devices.cpu_cells) == len(app.table.latest["cores"]),

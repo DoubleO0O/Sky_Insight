@@ -96,6 +96,8 @@ pub struct Process {
     pub threads: u32,
     pub nice: i32,
     pub uid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     pub ticks: u64,
     pub virtual_bytes: u64,
     pub rss: Option<u64>,
@@ -146,6 +148,7 @@ impl Process {
             rss,
             ticks: user.checked_add(kernel)?,
             uid: None,
+            scope: None,
             cpu: None,
             io: None,
             io_rates: None,

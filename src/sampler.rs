@@ -64,6 +64,34 @@ fn same_topology(now: &BTreeMap<String, Cpu>, prev: &BTreeMap<String, Cpu>) -> b
     now.keys().eq(prev.keys())
 }
 
+/// Keep only recognized systemd desktop application units. Never infer an
+/// application from a shared executable name or a whole user session.
+fn application_scope(cgroup: &str) -> Option<String> {
+    let path = cgroup.lines().find_map(|s| s.strip_prefix("0::/"))?;
+    if path.len() > 4096 || !path.bytes().all(|c| c.is_ascii_graphic()) {
+        return None;
+    }
+    let mut pos = 0;
+    let mut app_slice = false;
+    for part in path.split('/') {
+        pos += part.len();
+        if app_slice && part.starts_with("app-") {
+            let service = part.strip_suffix(".service").is_some_and(|s| s.len() > 4);
+            let scope = part.strip_suffix(".scope").is_some_and(|s| {
+                s[4..]
+                    .rsplit_once('-')
+                    .is_some_and(|(id, tag)| !id.is_empty() && !tag.is_empty())
+            });
+            if service || scope {
+                return Some(format!("/{}", &path[..pos]));
+            }
+        }
+        app_slice |= part == "app.slice";
+        pos += 1;
+    }
+    None
+}
+
 pub fn read_process(root: &Path, page_size: u64, with_io: bool) -> io::Result<Process> {
     // Read through the open proc directory so a recycled PID cannot supply a
     // new task's metadata between reads. Directory ownership is a display hint.
@@ -74,6 +102,9 @@ pub fn read_process(root: &Path, page_size: u64, with_io: bool) -> io::Result<Pr
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process record"))?;
     entry.uid = dir.metadata().ok().map(|m| m.uid());
     if with_io {
+        entry.scope = fs::read_to_string(format!("/proc/self/fd/{}/cgroup", dir.as_raw_fd()))
+            .ok()
+            .and_then(|s| application_scope(&s));
         let path = format!("/proc/self/fd/{}/io", dir.as_raw_fd());
         match TaskIo::read_at(Path::new(&path)) {
             Ok(data) => entry.io = Some(data),
@@ -190,6 +221,35 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_units_keep_full_instance_and_collapse_only_descendant_groups() {
+        let scope =
+            "/user.slice/user-1.slice/user@1.service/app.slice/app-org.example.Draw-42.scope";
+        assert_eq!(
+            application_scope(&format!("0::{scope}/render\n")).as_deref(),
+            Some(scope)
+        );
+        let service = "/app.slice/app-gnome-org.example.Draw@other.service";
+        assert_eq!(
+            application_scope(&format!("0::{service}")).as_deref(),
+            Some(service)
+        );
+    }
+
+    #[test]
+    fn generic_slices_and_unrecognized_units_do_not_imply_an_application() {
+        for text in [
+            "0::/user.slice/session-1.scope",
+            "0::/app.slice/terminal.service",
+            "0::/app.slice/app-.service",
+            "0::/app.slice/app-org.example.scope",
+            "0::/system.slice/app-org.example-33.scope",
+            "0::/app.slice/app-example\t-3.scope",
+        ] {
+            assert_eq!(application_scope(text), None);
+        }
+    }
 
     #[test]
     fn hotplug_invalidates_the_aggregate_window() {

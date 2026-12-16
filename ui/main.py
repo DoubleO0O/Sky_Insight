@@ -148,7 +148,13 @@ class Monitor(Gtk.Application):
             self.content.append(self.metrics)
 
         tools = box(spacing=10)
+        if not self.emergency:
+            self.process_view = Gtk.DropDown.new_from_strings(["进程", "应用分组", "父子树"])
+            self.process_view.set_tooltip_text("按系统应用实例或父子关系查看。双击分组或按回车折叠成员。")
+            self.process_view.connect("notify::selected", self.change_process_view)
+            tools.append(self.process_view)
         self.search = Gtk.SearchEntry(placeholder_text="搜索进程名称或 PID    Ctrl+F", hexpand=True)
+        self.search.set_tooltip_text("可组合使用名称、pid:123、uid:1000 或 state:R")
         self.search.set_search_delay(70)
         self.search.connect("search-changed", self.search_changed)
         self.search.connect("activate", self.pick_first)
@@ -161,6 +167,7 @@ class Monitor(Gtk.Application):
         self.content.append(tools)
 
         self.grid = Grid(self.selected)
+        self.grid.view.connect("activate", self.activate_row)
         self.overlay = Gtk.Overlay(child=self.grid.widget, vexpand=True)
         self.empty = label("正在读取进程…", "muted", align=0.5, can_target=False)
         self.overlay.add_overlay(self.empty)
@@ -375,12 +382,21 @@ class Monitor(Gtk.Application):
         self.render()
 
     def pick_first(self, *_):
+        self.table.query = self.search.get_text()
+        self.table.rebuild()
         if self.table.rows:
-            self.table.query = self.search.get_text()
-            self.table.rebuild()
-            self.table.select(0)
+            index = next((i for i, p in enumerate(self.table.rows) if not p.get("group")), 0)
+            self.table.select(index)
             self.render(reveal=True)
             self.grid.view.grab_focus()
+
+    def change_process_view(self, dropdown, _):
+        self.table.set_view(("tasks", "apps", "tree")[dropdown.get_selected()])
+        self.render(reveal=True)
+
+    def activate_row(self, _, index):
+        if self.table.expand_or_collapse(index):
+            self.render(reveal=True)
 
     def sort_changed(self, dropdown, _):
         self.table.sort = SORTS[dropdown.get_selected()]
@@ -392,6 +408,8 @@ class Monitor(Gtk.Application):
         self.table.hold_order = widget.get_active()
         widget.set_label("恢复排序" if self.table.hold_order else "暂停排序")
         self.sort.set_sensitive(not self.table.hold_order)
+        if not self.emergency:
+            self.process_view.set_sensitive(not self.table.hold_order)
         self.table.rebuild()
         self.render(reveal=True)
 
@@ -420,6 +438,9 @@ class Monitor(Gtk.Application):
         if visible:
             state = "    已退出" if p.get("exited") else ""
             self.info.set_text(f"{p['name']}    PID {p['pid']}    ·    {p['threads']} 个线程{state}")
+        elif self.table.selected in self.table.order and self.table.selected[1] == "app":
+            group = self.table.rows[self.table.order.index(self.table.selected)]
+            self.info.set_text(f"可见 {group['members']} 个成员  ·  双击展开或折叠  ·  共享内存不直接求和")
         else:
             self.info.set_text("选择一行可锁定位置或固定关注")
 
