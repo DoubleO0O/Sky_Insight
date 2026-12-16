@@ -39,6 +39,7 @@ class TimelineView:
         top.append(self.minutes)
         self.follow = button("跟随实时", self.resume, "回到最新采样点")
         top.append(self.follow)
+        top.append(button("导出报告", self.export, "导出所选时段，可先在下方设置起点和终点"))
         self.widget.append(top)
         body = box(True, 12)
         self.body = body
@@ -132,6 +133,17 @@ class TimelineView:
         self.busy = False
         self.last_event_seq = -1
         self.expired = False
+
+    def export(self, *_):
+        from report_view import ReportWindow
+        points = self.selection()
+        if not points:
+            self.range_note.set_text("没有可导出的记录，请检查所选时段")
+            return
+        if self.app.report_window:
+            self.app.report_window.window.present()
+            return
+        self.app.report_window = ReportWindow(self.app, points)
 
     def change_retention(self, dropdown, _):
         self.app.timeline.set_minutes((15, 30, 60)[dropdown.get_selected()])

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | U1 至 U3 | `tests/test_table.py`、`tests/test_groups.py`、`tests/test_details.py`、`tests/gtk_smoke.py` | 窄窗、多进程应用、连续 60 秒锁行、分数缩放 |
 | U4 至 U6 | 应急、进程操作、服务与启动 | 独立来宾的超时、拒绝、目标替换、下一次登录 |
-| U7 至 U8 | 监控屏、报告 | 双屏拔插、布局持久化、脱敏和回读 |
+| U7 至 U8 | 监控屏、`tests/test_report.py`、`tests/gtk_report.py` | 双屏拔插、布局持久化、报告预览、保存及脱敏回读 |
 | D1 至 D2 | `src/procfs.rs`、`src/sampler.rs` | 独立复算、共享映射及至少 30 对同窗样本 |
 | D3 至 D6 | `tests/test_hardware.py`、`tests/test_probe.py`、`src/counters.rs` | 实际驱动、厂商对照、硬件休眠、设备热插拔、各接口的动态计量 |
 | H1 至 H5 | 前台记录、可选持久化、时间轴和异常复盘 | 有界存储、负载、数据故障、休眠与重启 |

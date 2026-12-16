@@ -2,8 +2,10 @@
 from collections import deque
 from dataclasses import dataclass, replace
 from heapq import nlargest
+from hashlib import blake2s
 from math import ceil
 
+from groups import display_name
 from model import identity, percent, size
 
 TOP = 5
@@ -32,6 +34,8 @@ class Consumer:
     read: float | None
     write: float | None
     pinned: bool
+    application: str | None = None
+    app_name: str | None = None
 
     def key(self, boot):
         return boot, self.pid, self.start
@@ -108,8 +112,15 @@ def digest(frame, pins, top=TOP):
     compact = []
     for key, task in chosen.items():
         io = task.get("io_rates") or {}
+        scope = task.get("scope")
+        group = name = None
+        if scope and task.get("uid") is not None:
+            # Keep only a local opaque grouping key, not a cgroup path.
+            source = f"{frame['boot']}:{task['uid']}:{scope}"
+            group = blake2s(source.encode(), digest_size=16).hexdigest()
+            name = display_name(scope)
         compact.append(Consumer(task["pid"], task["start"], task["name"], task.get("cpu"),
-                                task.get("rss"), io.get("read"), io.get("write"), key in pins))
+                                task.get("rss"), io.get("read"), io.get("write"), key in pins, group, name))
     return Point(frame["sequence"], frame["boot"], frame["wall_ms"], frame["elapsed_ms"],
                  frame.get("window_ms"), None, (frame.get("cpu") or {}).get("busy"),
                  used / memory["total"] * 100 if used is not None and memory["total"] else None,

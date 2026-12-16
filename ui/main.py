@@ -40,6 +40,7 @@ class Monitor(Gtk.Application):
         self.probe = None
         self.inspector = None
         self.owners = None
+        self.report_window = None
         self.dark = False
         self.provider = Gtk.CssProvider()
 
@@ -299,7 +300,7 @@ class Monitor(Gtk.Application):
 
     def on_close(self, *args):
         self.controls.close()
-        for opened in (self.inspector, self.owners):
+        for opened in (self.inspector, self.owners, self.report_window):
             if opened:
                 opened.window.close()
         if self.probe:
