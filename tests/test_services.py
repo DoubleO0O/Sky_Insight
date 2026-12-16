@@ -3,6 +3,8 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 from services import Manager, Refused, actions, combine_units, valid_service
@@ -55,6 +57,48 @@ class Fake(Manager):
 
 
 class ServiceTests(unittest.TestCase):
+    def manager_starting(self, scope="user"):
+        manager = Manager.__new__(Manager)
+        manager.scope = scope
+        manager.bus = Mock()
+        manager.glib = SimpleNamespace(Variant=Mock(), Error=RuntimeError)
+        manager.gio = SimpleNamespace(
+            DBusCallFlags=SimpleNamespace(NONE=0),
+            DBusError=SimpleNamespace(get_remote_error=str),
+        )
+        return manager
+
+    @patch("services.time.sleep")
+    def test_new_session_waits_for_the_manager_name_only(self, sleep):
+        manager = self.manager_starting()
+        pending = RuntimeError("org.freedesktop.DBus.Error.NameHasNoOwner")
+        response = Mock()
+        response.unpack.return_value = (":1.4",)
+        manager.bus.call_sync.side_effect = [pending, pending, response]
+        self.assertEqual(manager._manager_owner(), ":1.4")
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(
+            [call.args[3] for call in manager.bus.call_sync.call_args_list],
+            ["GetNameOwner"] * 3,
+        )
+
+    @patch("services.time.sleep")
+    def test_missing_manager_is_bounded_and_other_errors_are_immediate(self, sleep):
+        for scope, error, attempts in (
+            ("user", "NameHasNoOwner", 6),
+            ("system", "NameHasNoOwner", 1),
+            ("user", "AccessDenied", 1),
+            ("user", "Disconnected", 1),
+        ):
+            manager = self.manager_starting(scope)
+            manager.bus.call_sync.side_effect = RuntimeError(
+                "org.freedesktop.DBus.Error." + error
+            )
+            with self.assertRaises(RuntimeError):
+                manager._manager_owner()
+            self.assertEqual(manager.bus.call_sync.call_count, attempts)
+        self.assertLess(sum(call.args[0] for call in sleep.call_args_list), 1)
+
     def test_running_and_enabled_are_independent_and_unloaded_units_are_visible(self):
         units = [
             ("a.service", "local", "loaded", "active", "running", "", "/a", 0, "", "/")
@@ -110,6 +154,7 @@ class ServiceTests(unittest.TestCase):
         for changes in (
             {"scope": "system"},
             {"invocation": [8]},
+            {"revision": ["new-bus", ":1.1", "boot"]},
             {"definition": "/new"},
             {"state": "active"},
             {"can_start": False},

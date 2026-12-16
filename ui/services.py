@@ -169,17 +169,37 @@ class Manager:
         self.gio, self.glib = Gio, GLib
         kind = Gio.BusType.SESSION if scope == "user" else Gio.BusType.SYSTEM
         self.bus = Gio.bus_get_sync(kind, None)
-        self.owner = self.bus.call_sync(
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "GetNameOwner",
-            GLib.Variant("(s)", (DEST,)),
-            None,
-            Gio.DBusCallFlags.NONE,
-            1800,
-            None,
-        ).unpack()[0]
+        self.owner = self._manager_owner()
+
+    def _manager_owner(self):
+        # A fresh login can open the bus before the user manager acquires
+        # its name. Retry this read alone, never a submitted operation.
+        deadline = time.monotonic() + 1.8
+        delays = iter((0.025, 0.05, 0.1, 0.2, 0.4))
+        while True:
+            try:
+                return self.bus.call_sync(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "GetNameOwner",
+                    self.glib.Variant("(s)", (DEST,)),
+                    None,
+                    self.gio.DBusCallFlags.NONE,
+                    max(1, int((deadline - time.monotonic()) * 1000)),
+                    None,
+                ).unpack()[0]
+            except self.glib.Error as exc:
+                delay = next(delays, None)
+                if (
+                    self.scope != "user"
+                    or self.gio.DBusError.get_remote_error(exc)
+                    != "org.freedesktop.DBus.Error.NameHasNoOwner"
+                    or delay is None
+                    or time.monotonic() + delay >= deadline
+                ):
+                    raise
+                time.sleep(delay)
 
     def call(
         self,
@@ -247,8 +267,9 @@ class Manager:
                 result=get("Result", "Service"),
                 status=get("ExecMainStatus", "Service"),
             )
-        # Bind the second read to the same bus owner, boot, and unit file.
+        # Unique names can recur on a new bus within the same boot.
         revision = [
+            self.bus.get_guid(),
             self.owner,
             Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
         ]
