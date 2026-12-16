@@ -25,11 +25,13 @@ def sample(t, row):
 class ProbeTests(unittest.TestCase):
     def test_stale_sample_omits_values_and_keeps_timestamp(self):
         last = sample(15, client(0))
+        last["wall_ms"] = 1750000000000
         self.assertEqual(current(last, "balanced", 16)["gpu_busy"], 42)
         expired = current(last, "balanced", 150)
         self.assertIsNone(expired.get("gpu_busy"))
         self.assertIn("过期", expired["gpu_state"])
         self.assertEqual(expired["time"], 15)
+        self.assertEqual(expired["wall_ms"], last["wall_ms"])
         self.assertNotIn("clients", expired)
 
     def test_disable_and_mode_switch_never_reuse_old_result(self):
@@ -85,7 +87,7 @@ class ProbeTests(unittest.TestCase):
             "-c",
             (
                 "import sys,json,time;mode=sys.argv[1];time.sleep(.2);"
-                "print(json.dumps(dict(mode=mode,gpu_state=mode,time=time.monotonic())))"
+                "print(json.dumps(dict(mode=mode,gpu_state=mode,time=time.clock_gettime(time.CLOCK_BOOTTIME))))"
             ),
         ]
         ready = threading.Event()

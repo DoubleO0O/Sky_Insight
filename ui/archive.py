@@ -263,7 +263,7 @@ class Archive:
         ):
             raise Full("可用磁盘空间不足。已停止长期记录，保留现有数据。")
         try:
-            self._insert(point.wall_ms, data)
+            self._insert(point, data)
         except sqlite3.OperationalError as exc:
             if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL:
                 raise
@@ -272,19 +272,34 @@ class Archive:
             # A FULL error rolls back the transaction. Expire old rows and
             # insert atomically so any second failure keeps the original set.
             try:
-                self._insert(point.wall_ms, data, reclaim=True)
+                self._insert(point, data, reclaim=True)
             except sqlite3.OperationalError as retry:
                 raise Full("空间不足，无法安全替换，已保留原记录") from retry
 
-    def _insert(self, wall, data, reclaim=False):
+    def _insert(self, point, data, reclaim=False):
         with self.transaction():
             if self.token != self.scalar("SELECT token FROM identity"):
                 raise ArchiveError("记录已由其他会话清除，停止写入")
             previous = self.db.execute(
-                "SELECT clock,wall FROM samples ORDER BY id DESC LIMIT 1"
+                "SELECT clock,data,digest FROM samples ORDER BY id DESC LIMIT 1"
             ).fetchone()
-            clock = previous[0] + max(0, wall - previous[1]) if previous else 0
+            clock = 0
             if previous:
+                last_clock, payload, proof = previous
+                if not isinstance(payload, bytes) or sha256(payload).digest() != proof:
+                    raise ArchiveError("末条记录校验失败，未覆盖旧记录")
+                last = decode(payload)
+                # Wall time can jump by days. Use the suspend-aware boot clock
+                # within a session and never infer a long outage from wall time.
+                delta = point.elapsed_ms - last.elapsed_ms
+                if (
+                    point.boot != last.boot
+                    or delta < 0
+                    or point.seq <= last.seq
+                    or point.gap == "重新开始长期记录"
+                ):
+                    delta = point.window_ms or 0
+                clock = last_clock + delta
                 cutoff = clock - self.policy.span * 1000
                 if cutoff >= self.scalar(
                     "SELECT clock FROM samples ORDER BY id LIMIT 1"
@@ -304,7 +319,7 @@ class Archive:
                     required -= row[1]
             self.db.execute(
                 "INSERT INTO samples(clock,wall,data,digest) VALUES (?,?,?,?)",
-                (clock, wall, data, sha256(data).digest()),
+                (clock, point.wall_ms, data, sha256(data).digest()),
             )
 
     def stats(self):

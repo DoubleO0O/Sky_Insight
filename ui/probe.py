@@ -18,7 +18,8 @@ def current(last, mode, now):
         return {"mode": mode, "gpu_state": state}
     age = now - last["time"]
     if age < 0 or age > INTERVAL[mode] * 1.6 + 2:
-        return {"mode": mode, "time": last["time"], "gpu_state": "读数已过期", "stale": True}
+        return {"mode": mode, "time": last["time"], "wall_ms": last.get("wall_ms"),
+                "gpu_state": "读数已过期", "stale": True}
     return last
 
 
@@ -61,7 +62,7 @@ class Probe:
 
     def snapshot(self):
         with self.lock:
-            return current(self.last, self.mode, time.monotonic())
+            return current(self.last, self.mode, time.clock_gettime(time.CLOCK_BOOTTIME))
 
     def configure(self, mode):
         if mode not in INTERVAL:
@@ -120,7 +121,8 @@ class Probe:
                 client_rates(previous, result)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 error = "探测超时" if isinstance(exc, TimeoutError) else "设备读取失败"
-                result = {"mode": mode, "time": time.monotonic(), "gpu_state": error, "error": error}
+                result = {"mode": mode, "time": time.clock_gettime(time.CLOCK_BOOTTIME),
+                          "gpu_state": error, "error": error}
             finally:
                 self.child = None
             with self.lock:

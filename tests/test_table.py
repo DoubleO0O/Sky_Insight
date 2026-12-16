@@ -28,6 +28,13 @@ class TableTests(unittest.TestCase):
         self.t.accept(frame(2, proc(20, 1), proc(10, 60), proc(30, 80)))
         self.assertEqual([(p["pid"], p["cpu"]) for p in self.t.rows], [(20, 1), (10, 60), (30, 80)])
 
+    def test_live_trace_breaks_on_a_skipped_sample_and_after_suspend(self):
+        for seq, extra in ((3, {}), (4, {"suspended_ms": 60000})):
+            value = dict(frame(seq, proc(10, 5)), cpu={"busy": 5},
+                         memory={"used": 40, "total": 80}, **extra)
+            self.t.accept(value)
+            self.assertEqual(list(self.t.trace)[-2:], [(None, None), (5, 50)])
+
     def test_recycled_pid_appears_separately_and_old_identity_exits(self):
         self.t.hold_order = True
         self.t.accept(frame(2, proc(20, 7, 11), proc(10, 0)))

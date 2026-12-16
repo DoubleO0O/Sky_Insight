@@ -149,7 +149,7 @@ class TimelineView:
         self.left = 0
         self.index = 0
         self.busy = False
-        self.last_event_seq = -1
+        self.event_range = None
         self.expired = False
 
     def resize(self, width):
@@ -165,7 +165,7 @@ class TimelineView:
         self.marks = [None, None]
         self.zoom_level = 0
         self.expired = False
-        self.last_event_seq = -1
+        self.event_range = None
         self.query = ""
         self.lookup.set_text("")
         if page:
@@ -283,7 +283,22 @@ class TimelineView:
     def show(self):
         self.points = list(self.archive.points if self.archive else self.app.timeline.points)
         self.left = 0
+        self.cursor.set_sensitive(bool(self.points))
+        self.mark_start.set_sensitive(bool(self.points))
+        self.mark_end.set_sensitive(bool(self.points))
         if not self.points:
+            self.drawing = []
+            self.event_range = None
+            self.index = 0
+            self.chart.queue_draw()
+            for value in (self.readout, self.first, self.last, self.limit, self.findings,
+                          self.explanation, self.tasks_title):
+                value.set_text("")
+            for name, amount in self.rankings:
+                name.set_text("")
+                name.set_tooltip_text(None)
+                amount.set_text("")
+            self.event_list()
             self.range_note.set_text("未记录此时段。开始采样后才会出现数据。")
             return
         n = len(self.points)
@@ -324,9 +339,10 @@ class TimelineView:
         self.range_note.set_text(note + (f"  ·  {current.gap}" if current.gap else ""))
         self.chart.queue_draw()
         self.fill_details(current)
-        if current.seq != self.last_event_seq:
+        bounds = (self.points[0].key, self.points[-1].key, n)
+        if bounds != self.event_range:
             self.event_list()
-            self.last_event_seq = current.seq
+            self.event_range = bounds
         self.foot.set_text(f"仅记录启用期间的采样。每项保留前 {TOP} 名、固定关注项及最多 16 个已识别的 Gallery 进程。"
                            f"共 {n} 点，{sum(bool(p.gap) for p in self.points)} 次中断。历史只读，未记录的时段无法恢复。")
 

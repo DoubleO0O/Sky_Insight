@@ -170,7 +170,8 @@ def sensors(hw):
 
 def freshness(hw):
     if hw.get("stale"):
-        return "传感器读数已过期"
+        last = "，上次更新于 " + stamp(hw["wall_ms"]) if hw.get("wall_ms") else ""
+        return "传感器读数已过期" + last
     if hw.get("error"):
         return hw["error"]
     if hw.get("wall_ms"):

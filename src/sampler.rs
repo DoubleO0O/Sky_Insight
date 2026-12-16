@@ -3,7 +3,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -17,6 +17,7 @@ pub struct Frame {
     pub sequence: u64,
     pub wall_ms: u64,
     pub elapsed_ms: u64,
+    pub suspended_ms: Option<u64>,
     pub window_ms: Option<u64>,
     pub scan_us: u64,
     pub ticks_per_second: u64,
@@ -32,14 +33,34 @@ pub struct Frame {
 pub struct Sampler {
     desktop: Option<crate::gallery::Installation>,
     boot: String,
-    origin: Instant,
-    last: Option<Instant>,
+    last: Option<(Instant, u64)>,
     sequence: u64,
     previous: HashMap<u32, Process>,
     cpus: BTreeMap<String, Cpu>,
     hz: u64,
     page_size: u64,
     system: Option<System>,
+}
+
+/// Linux CLOCK_BOOTTIME is comparable across collector restarts within a boot.
+/// Instant uses CLOCK_MONOTONIC here and stops during suspend.
+fn boottime_ms() -> io::Result<u64> {
+    let mut stamp = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: stamp is writable and correctly aligned for one timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, stamp.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful clock_gettime initializes the entire timespec.
+    let stamp = unsafe { stamp.assume_init() };
+    Ok(stamp.tv_sec as u64 * 1000 + stamp.tv_nsec as u64 / 1_000_000)
+}
+
+fn suspension(before: u64, after: u64, active: Duration) -> Option<u64> {
+    let diff = after
+        .saturating_sub(before)
+        .saturating_sub(active.as_millis() as u64);
+    // Allow for scheduling and rounding between the two clock reads.
+    (diff > 250).then_some(diff)
 }
 
 fn read_cpus() -> io::Result<BTreeMap<String, Cpu>> {
@@ -129,7 +150,6 @@ impl Sampler {
             boot,
             hz,
             page_size,
-            origin: Instant::now(),
             last: None,
             sequence: 0,
             previous: HashMap::new(),
@@ -145,11 +165,21 @@ impl Sampler {
 
     pub fn sample(&mut self) -> io::Result<Frame> {
         let now = Instant::now();
+        let elapsed_ms = boottime_ms()?;
         let wall_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_millis() as u64;
-        let window = self.last.map(|last| now.duration_since(last));
+        let suspended_ms = self
+            .last
+            .and_then(|(last, before)| suspension(before, elapsed_ms, now.duration_since(last)));
+        let window = self
+            .last
+            .filter(|_| suspended_ms.is_none())
+            .map(|(last, _)| now.duration_since(last));
+        if suspended_ms.is_some() {
+            self.cpus.clear();
+        }
         let current = read_cpus()?;
         let usage = |key: &str| current.get(key)?.since(*self.cpus.get(key)?);
         let cpu = same_topology(&current, &self.cpus)
@@ -204,14 +234,15 @@ impl Sampler {
         self.previous
             .extend(processes.iter().map(|p| (p.pid, p.clone())));
         self.cpus = current;
-        self.last = Some(now);
+        self.last = Some((now, elapsed_ms));
         self.sequence += 1;
         Ok(Frame {
             schema: 1,
             boot: self.boot.clone(),
             sequence: self.sequence,
             wall_ms,
-            elapsed_ms: now.duration_since(self.origin).as_millis() as u64,
+            elapsed_ms,
+            suspended_ms,
             window_ms: window.map(|d| d.as_millis() as u64),
             scan_us: now.elapsed().as_micros() as u64,
             ticks_per_second: self.hz,
@@ -229,6 +260,36 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_suspend_from_a_long_active_interval() {
+        assert_eq!(suspension(500, 61500, Duration::from_secs(1)), Some(60_000));
+        assert_eq!(suspension(500, 61500, Duration::from_secs(61)), None);
+        assert_eq!(suspension(500, 1501, Duration::from_secs(1)), None);
+        assert_eq!(suspension(500, 499, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn resume_starts_fresh_baselines_for_cpu_tasks_and_devices() {
+        let mut sampler = Sampler::new().unwrap();
+        let before = sampler.sample().unwrap();
+        assert!(before.elapsed_ms <= boottime_ms().unwrap());
+        sampler.last = Some((Instant::now(), before.elapsed_ms.saturating_sub(60_000)));
+        let frame = sampler.sample().unwrap();
+        assert!(frame.suspended_ms.is_some());
+        assert!(frame.window_ms.is_none() && frame.cpu.is_none());
+        assert!(frame.cores.values().all(Option::is_none));
+        assert!(
+            frame
+                .processes
+                .iter()
+                .all(|p| p.cpu.is_none() && p.io_rates.is_none())
+        );
+        let system = frame.system.unwrap();
+        assert!(system.swap_out_bps.is_none());
+        assert!(system.interfaces.values().all(|i| i.rx_bps.is_none()));
+        assert!(system.disks.values().all(|d| d.write_bps.is_none()));
+    }
 
     #[test]
     fn desktop_units_keep_full_instance_and_collapse_only_descendant_groups() {

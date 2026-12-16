@@ -41,11 +41,35 @@ class ArchiveTests(unittest.TestCase):
             a.append(point(3))
         self.assertEqual([p.seq for p in a.page().points], [0, 1, 2])
 
+    def test_wall_clock_jump_cannot_evict_a_whole_ring_or_extend_its_budget(self):
+        a = self.storage(span=3, circular=True)
+        a.append(point(0))
+        for seq, offset in ((1, 86400000), (2, -86400000)):
+            a.append(digest(sample(seq, offset=offset), set()))
+        self.assertEqual([p.seq for p in a.page().points], [0, 1, 2])
+        a.append(digest(sample(3, offset=-86400000), set()))
+        self.assertEqual([p.seq for p in a.page().points], [1, 2, 3])
+
     def test_opt_in_wrap_discards_only_the_expired_part(self):
         a = self.storage(span=3, circular=True)
         for n in range(5):
             a.append(point(n))
         self.assertEqual([p.seq for p in a.page().points], [2, 3, 4])
+
+    def test_reopening_an_old_relative_clock_does_not_purge_previous_records(self):
+        a = self.storage(span=3, circular=True)
+        a.append(point(1))
+        resumed = dataclasses.replace(point(18), elapsed_ms=123456789, gap="重新开始长期记录")
+        a.append(resumed)
+        self.assertEqual(a.page().points, (point(1), resumed))
+
+    def test_corrupt_latest_timestamp_stops_expiration(self):
+        a = self.storage(span=1, circular=True)
+        a.append(point(1))
+        a.db.execute("UPDATE samples SET data=x'00'")
+        with self.assertRaises(ArchiveError):
+            a.append(point(2))
+        self.assertEqual(a.db.execute("SELECT data FROM samples").fetchall(), [(b"\0",)])
 
     def test_failed_write_rolls_back_expiration(self):
         a = self.storage(span=1, circular=True)

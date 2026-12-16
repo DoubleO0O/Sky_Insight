@@ -88,6 +88,9 @@ class ProcessTable:
         return True
 
     def _show(self, frame):
+        if self.frame and (self.frame.get("sequence", 0) + 1 != frame.get("sequence")
+                           or frame.get("suspended_ms") or frame.get("gap")):
+            self.trace.append((None, None))
         if self.frame and self.frame["boot"] != frame["boot"]:
             self.pins.clear()
             self.order.clear()

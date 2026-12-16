@@ -96,7 +96,7 @@ class Recorder:
                         point = self.queue.get(timeout=0.2)
                     except Empty:
                         continue
-                    if not self.written and info["count"] and not point.gap:
+                    if not self.written and info["count"]:
                         point = replace(point, gap="重新开始长期记录")
                     archive.append(point)
                     self.written += 1

@@ -460,6 +460,7 @@ class Monitor(Gtk.Application):
             frame["hardware"] = self.probe.snapshot()
         if self.timeline is not None:
             point = self.timeline.append(frame, self.table.pins)
+            frame["gap"] = point.gap
             self.record.background.progress()
             self.record.receive(point)
             self.dashboard.refresh()

@@ -158,6 +158,8 @@ def gap_reason(prev, point, expected_ms):
     if prev.boot != point.boot or point.seq <= prev.seq:
         return "启动会话已变化"
     elapsed = point.elapsed_ms - prev.elapsed_ms
+    if elapsed < 0:
+        return "采样时钟回退"
     drift = point.wall_ms - prev.wall_ms - elapsed
     if abs(drift) > max(1500, expected_ms):
         return "休眠或时钟调整"
@@ -201,6 +203,7 @@ class Timeline:
     def _discard(self):
         point = self.points.popleft()
         self._items -= len(point.tasks)
+        self.gaps -= bool(point.gap)
         if self._weights:
             self._span_ms -= self._weights.popleft()
 
@@ -211,7 +214,8 @@ class Timeline:
     def append(self, frame, pins=frozenset()):
         point = digest(frame, pins)
         if self.points:
-            gap = self.next_gap or gap_reason(self.points[-1], point, self.expected_ms)
+            gap = self.next_gap or ("休眠后重新建立基线" if frame.get("suspended_ms")
+                                    else gap_reason(self.points[-1], point, self.expected_ms))
             if gap:
                 point = replace(point, gap=gap)
         self.next_gap = None
@@ -266,7 +270,10 @@ def aggregate(points, buckets, metric):
             if any(getattr(p, metric) is None for p in block):
                 output.extend(block)
             else:
-                output.append(select_peak(block, metric))
+                peak = select_peak(block, metric)
+                if block[0].gap and peak is not block[0]:
+                    output.append(block[0])
+                output.append(peak)
     return output
 
 

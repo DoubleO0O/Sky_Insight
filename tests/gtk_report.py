@@ -7,6 +7,7 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
 if not os.environ.get("DISPLAY") or os.environ["DISPLAY"] != os.environ.get("SKY_INSIGHT_TEST_DISPLAY"):
     raise SystemExit("Use a dedicated test display")
@@ -26,6 +27,15 @@ def steps():
     assert len(app.timeline.points) >= 3
     app.open_page("history")
     timeline = app.history_page
+    assert timeline.drawing and timeline.readout.get_text()
+    timeline.use_archive(SimpleNamespace(points=(), earlier=False, later=False, first=0, last=0))
+    yield 100
+    assert not timeline.drawing and not timeline.readout.get_text()
+    assert not timeline.cursor.get_sensitive() and not timeline.selection()
+    assert not any(name.get_text() or amount.get_text() for name, amount in timeline.rankings)
+    timeline.resume()
+    assert timeline.drawing and timeline.cursor.get_sensitive()
+    print("PASS empty archive clears old chart, peak, identities and cursor")
     timeline.choose_index(0)
     timeline.set_start()
     timeline.choose_index(2)

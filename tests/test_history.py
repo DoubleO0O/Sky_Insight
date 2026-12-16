@@ -50,6 +50,31 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(select_peak(line.points, "cpu").seq, 1)
         self.assertEqual(aggregate(line.points, 1, "cpu")[0].seq, 1)
 
+    def test_late_peak_cannot_erase_a_break_when_zoomed_out(self):
+        line = Timeline()
+        for seq, value in ((1, 4), (2, 12), (4, 5), (5, 91), (6, 2)):
+            line.append(sample(seq, value))
+        drawn = aggregate(line.points, 1, "cpu")
+        self.assertEqual(len(segments(drawn)), 2)
+        self.assertEqual(select_peak(drawn, "cpu").seq, 5)
+        self.assertEqual(drawn[-1].wall_ms, line.points[3].wall_ms)
+
+    def test_suspend_marker_has_priority_over_the_generic_delay(self):
+        line = Timeline(minutes=30)
+        line.append(sample(1))
+        first = line.append(dict(sample(2, offset=60000, stamp=62000),
+                                 suspended_ms=60000, window_ms=None))
+        self.assertIn("休眠", first.gap)
+        self.assertIsNone(line.append(sample(3, offset=60000, stamp=63000)).gap)
+
+    def test_retention_evicts_gap_counts_and_never_joins_clock_reversals(self):
+        line = Timeline(capacity=2)
+        line.append(sample(1))
+        self.assertTrue(line.append(sample(2, stamp=850)).gap)
+        line.append(sample(3, stamp=1850))
+        line.append(sample(4, stamp=2850))
+        self.assertEqual(line.gaps, 0)
+
     def test_missing_is_not_zero_and_is_not_a_peak(self):
         line = Timeline()
         line.append(sample(1, None))

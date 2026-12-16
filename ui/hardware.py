@@ -319,7 +319,7 @@ def sample(mode):
     drm, truncated = clients() if mode == "full" and cards else ([], False)
     return {
         "mode": mode,
-        "time": time.monotonic(),
+        "time": time.clock_gettime(time.CLOCK_BOOTTIME),
         "wall_ms": int(time.time() * 1000),
         "cards": cards,
         "gpu_busy": max(values, default=None),
