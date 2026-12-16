@@ -207,6 +207,7 @@ class Monitor(Gtk.Application):
         self.selection_controls()
 
     def build_navigation(self):
+        from dashboard import Dashboard
         from device_view import DeviceView
         from history import METRICS, Timeline
         from management import Management
@@ -220,6 +221,7 @@ class Monitor(Gtk.Application):
         self.record = RecordView(self)
         self.devices = DeviceView(self)
         self.management = Management(self)
+        self.dashboard = Dashboard(self)
         self.stack = Gtk.Stack(vexpand=True, hexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.nav = box(True, 5, "sidebar")
         self.nav_buttons = {}
@@ -234,6 +236,7 @@ class Monitor(Gtk.Application):
         self.add_page("devices", "硬件与网络", "computer-symbolic", self.devices.widget)
         self.add_page("management", "服务与启动", "system-run-symbolic", self.management.widget)
         self.add_page("record", "采样与记录", "document-save-symbolic", self.record.widget)
+        self.add_page("dashboard", "监控屏", "video-display-symbolic", self.dashboard.widget)
         self.nav.append(box(vexpand=True))
         self.nav_time = label("本地采样", "caption", align=.5)
         self.nav.append(self.nav_time)
@@ -306,6 +309,8 @@ class Monitor(Gtk.Application):
             self.management.show()
         elif name == "record":
             self.record.refresh()
+        elif name == "dashboard":
+            self.dashboard.refresh()
         if hasattr(self, "controls"):
             self.controls.update()
 
@@ -322,6 +327,7 @@ class Monitor(Gtk.Application):
             "<Control>4": lambda: self.open_page("devices"),
             "<Control>5": lambda: self.open_page("management"),
             "<Control>6": lambda: self.open_page("record"),
+            "<Control>7": lambda: self.open_page("dashboard"),
             "<Control>i": self.inspect_selected,
             "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
@@ -342,6 +348,7 @@ class Monitor(Gtk.Application):
         if not self.emergency:
             self.management.close()
             self.record.close()
+            self.dashboard.close()
         self.controls.close()
         for opened in (self.inspector, self.owners, self.report_window):
             if opened:
@@ -386,6 +393,7 @@ class Monitor(Gtk.Application):
         if self.timeline is not None:
             point = self.timeline.append(frame, self.table.pins)
             self.record.receive(point)
+            self.dashboard.refresh()
         painted = self.table.accept(frame)
         if self.current_page == "tasks":
             if painted:

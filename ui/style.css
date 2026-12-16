@@ -73,3 +73,11 @@ popover .options { padding: 10px; }
 .insight.compact .content button:not(.titlebutton):not(.flat) { padding: 3px 8px; }
 .insight.compact .sidebar { padding: 12px 5px; }
 .insight.compact .sidebar button.nav-item:not(.titlebutton):not(.flat) { padding: 4px 8px; }
+.monitor-body { padding: 12px; }
+.screen-tile { padding: 12px 16px; border: 2px solid @line; }
+.screen-tile.editing { border: 2px solid @accent; }
+.screen-number { font-size: 25px; font-weight: 760; font-feature-settings: "tnum"; }
+.monitor-screen .screen-number { font-size: 34px; }
+.mini-screen .screen-number { font-size: 20px; }
+.mini-screen .monitor-body { padding: 6px; }
+.mini-screen .screen-tile { padding: 5px 10px; }
