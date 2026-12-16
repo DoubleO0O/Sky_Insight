@@ -241,6 +241,7 @@ class Monitor(Gtk.Application):
         from history import METRICS, Timeline
         from management import Management
         from overview import Overview
+        from partner_view import DesktopLinks
         from record_view import RecordView
         from timeline_view import TimelineView
         self.history_metrics = METRICS
@@ -251,6 +252,7 @@ class Monitor(Gtk.Application):
         self.devices = DeviceView(self)
         self.management = Management(self)
         self.dashboard = Dashboard(self)
+        self.links = DesktopLinks(self)
         self.stack = Gtk.Stack(vexpand=True, hexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.nav = box(True, 5, "sidebar")
         self.nav_buttons = {}
@@ -266,6 +268,7 @@ class Monitor(Gtk.Application):
         self.add_page("management", "服务与启动", "system-run-symbolic", self.management.widget)
         self.add_page("record", "采样与记录", "document-save-symbolic", self.record.widget)
         self.add_page("dashboard", "监控屏", "video-display-symbolic", self.dashboard.widget)
+        self.add_page("links", "Sky 联动", "network-workgroup-symbolic", self.links.widget)
         self.nav.append(box(vexpand=True))
         self.nav_time = label("本地采样", "caption", align=.5)
         self.nav.append(self.nav_time)
@@ -324,6 +327,8 @@ class Monitor(Gtk.Application):
         if not self.nav_buttons[name].get_active():
             self.nav_buttons[name].set_active(True)
             return
+        if self.current_page == "links" and name != "links":
+            self.links.close()
         self.current_page = name
         self.stack.set_visible_child_name(name)
         if name == "tasks":
@@ -340,6 +345,8 @@ class Monitor(Gtk.Application):
             self.record.refresh()
         elif name == "dashboard":
             self.dashboard.refresh()
+        elif name == "links":
+            self.links.reload()
         if hasattr(self, "controls"):
             self.controls.update()
 
@@ -357,6 +364,7 @@ class Monitor(Gtk.Application):
             "<Control>5": lambda: self.open_page("management"),
             "<Control>6": lambda: self.open_page("record"),
             "<Control>7": lambda: self.open_page("dashboard"),
+            "<Control>8": lambda: self.open_page("links"),
             "<Control>i": self.inspect_selected,
             "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
@@ -417,6 +425,7 @@ class Monitor(Gtk.Application):
             self.begin_transfer()
             return True
         if not self.emergency:
+            self.links.close()
             self.management.close()
             self.record.close()
             self.dashboard.close()
@@ -474,6 +483,8 @@ class Monitor(Gtk.Application):
         self.empty.set_text(text)
         self.controls.close()
         self.selection_controls()
+        if self.current_page == "links":
+            self.links.sampled()
         if self.timeline is not None:
             self.timeline.next_gap = "采样中断，重新建立基线"
             self.record.background.sampling.invalidate()
@@ -525,6 +536,8 @@ class Monitor(Gtk.Application):
             self.record.receive(point)
             self.dashboard.refresh(force=recovering)
         painted = self.table.accept(frame)
+        if self.current_page == "links":
+            self.links.sampled()
         if self.current_page == "tasks":
             if painted or recovering:
                 self.render()
@@ -658,6 +671,9 @@ class Monitor(Gtk.Application):
                 self.feed.close(then=self.reopen_feed)
             else:
                 self.reopen_feed(not self.feed or self.feed.child.poll() is not None)
+            return
+        if self.current_page == "links":
+            self.links.reload()
             return
         if self.feed:
             self.table.request_step()

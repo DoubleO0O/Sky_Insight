@@ -11,7 +11,7 @@
 | D3 至 D6 | `tests/test_hardware.py`、`tests/test_probe.py`、`src/counters.rs` | 实际驱动、厂商对照、硬件休眠、设备热插拔、各接口的动态计量 |
 | H1 至 H5 | `tests/test_history.py`、`tests/test_diagnostics.py`、`tests/test_memory_session.py`、`tests/test_login.py`、`tests/gtk_background.py`、`tests/test_archive.py`、`tests/test_recording.py`、`tests/gtk_archive.py` | 有界存储、关窗及重开、真实登录、负载、数据故障、休眠与重启 |
 | P1 至 P2 | 功耗、性能和连续运行 | 真实混合显卡、冷热启动、受限压力、完整 8 小时 |
-| S1 至 S4 | 桌面会话内各应用和可用服务 | 同环境真实包、能力协商和断连恢复 |
+| S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
 ## 可复建的候选
