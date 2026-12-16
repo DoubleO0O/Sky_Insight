@@ -1,5 +1,6 @@
 """Background lifecycle on a dedicated desktop with its own session bus."""
 
+import json
 import os
 import re
 import subprocess
@@ -123,6 +124,12 @@ def fixture():
         time.sleep(2.5)
         during = wait_status("后台记录中")
         assert during >= before + 3, (before, during)
+        data = json.loads(cli("--sampling-status"))
+        assert data["history_points"] >= during and data["delivered"] >= 3
+        assert data["period_ms"] == 500 and data["retention_minutes"] == 30
+        assert data["engine_backlog"] <= 1 and data["view_backlog"] <= 1
+        assert data["archive_depth"] == data["archive_capacity"] == 0
+        print("PASS background sampler counters", data, flush=True)
         children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text().split()
         assert len(children) == 1, children
         pss = sum(int(next(s for s in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
@@ -133,6 +140,9 @@ def fixture():
         assert reopened >= during
         print("PASS foreground and background history in the reopened window", flush=True)
         time.sleep(.8)
+        stats = json.loads(cli("--sampling-status"))
+        assert stats["history_points"] >= during and stats["gaps"] >= 2
+        print("PASS resumed sampler counters", stats, flush=True)
         if installed:
             subprocess.run(["grim", "background-reopen.png"], timeout=6, check=True)
             subprocess.run(["wtype", "-s", "190", "-M", "ctrl", "-s", "120", "-k", "q",
@@ -152,6 +162,9 @@ def fixture():
 
 with tempfile.TemporaryDirectory() as temp:
     os.environ["XDG_CONFIG_HOME"] = temp
+    wait_status("没有运行")
+    absent = subprocess.run([*command, "--sampling-status"], capture_output=True, timeout=5)
+    assert absent.returncode == 1 and "没有运行" in absent.stdout.decode()
     wait_status("没有运行")
     fixture()
     assert not list(Path(temp).glob("**/samples.sqlite3"))

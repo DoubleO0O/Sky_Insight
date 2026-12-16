@@ -71,6 +71,7 @@ fn stream(mut sampler: Sampler) -> io::Result<()> {
                     }
                     if let Ok(frame) = sample.as_mut() {
                         frame.dropped = state.dropped;
+                        frame.engine_backlog = u8::from(state.latest.is_some());
                     }
                     state.latest = Some(sample);
                     ready.notify_one();

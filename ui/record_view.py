@@ -57,6 +57,8 @@ class RecordView:
         memory.append(grid)
         self.memory_usage = label("", "caption", wrap=True)
         memory.append(self.memory_usage)
+        self.delay = label("等待首个采样点…", "caption", wrap=True)
+        memory.append(self.delay)
         self.memory_section = memory
         self.background = Background(self)
         self.archive = self.section("长期本地记录")
@@ -138,6 +140,12 @@ class RecordView:
 
     def refresh(self):
         line = self.app.timeline
+        data = self.background.sampling.counters.data
+        if data:
+            self.delay.set_text(
+                f"扫描 {data['scan_us'] / 1000:.1f} ms    ·    采样到接收 {data['latency_ms']} ms    ·    "
+                f"采集器丢样 {data['engine_dropped']}    ·    界面跳帧 {data['view_dropped']}"
+            )
         self.retention.set_selected((15, 30, 60).index(line.minutes))
         self.memory_usage.set_text(
             f"已记录 {len(line.points)} 个采样点，占用约 {size(line.estimated_bytes)}。"

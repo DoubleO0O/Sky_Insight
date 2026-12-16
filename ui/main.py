@@ -8,9 +8,9 @@ import sys
 if __name__ == "__main__" and sys.argv[1:] == ["--login"]:
     from resident import main as login_main
     raise SystemExit(login_main(login=True))
-if __name__ == "__main__" and sys.argv[1:] in (["--background-status"], ["--stop-background"]):
+if __name__ == "__main__" and sys.argv[1:] in (["--background-status"], ["--stop-background"], ["--sampling-status"]):
     from background import remote
-    raise SystemExit(remote(sys.argv[1] == "--stop-background"))
+    raise SystemExit(remote(sys.argv[1] == "--stop-background", sampling=sys.argv[1] == "--sampling-status"))
 
 # Avoid creating a GPU rendering context for the process table.
 os.environ.setdefault("GSK_RENDERER", "cairo")
@@ -462,6 +462,7 @@ class Monitor(Gtk.Application):
             point = self.timeline.append(frame, self.table.pins)
             frame["gap"] = point.gap
             self.record.background.progress()
+            self.record.background.sampling.update(frame, self.timeline, self.feed, self.record.recorder)
             self.record.receive(point)
             self.dashboard.refresh()
         painted = self.table.accept(frame)
@@ -634,9 +635,10 @@ def main():
     modes.add_argument('--emergency', action='store_true', help='独立启动应急进程表')
     modes.add_argument("--stop-background", action="store_true", help="停止本次后台记录")
     modes.add_argument("--background-status", action="store_true", help="查看当前后台状态")
+    modes.add_argument("--sampling-status", action="store_true", help="读取运行中会话的采样延迟、队列和丢样计数")
     modes.add_argument("--login", action="store_true", help="仅在已允许登录记录时启动")
     args = parser.parse_args()
-    if args.login or args.background_status or args.stop_background:
+    if args.login or args.background_status or args.stop_background or args.sampling_status:
         parser.error("请仅指定一个完整的会话选项")
     GLib.set_application_name("天空洞察")
     if args.emergency:

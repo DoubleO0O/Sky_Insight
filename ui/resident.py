@@ -8,6 +8,7 @@ from threading import Thread
 from background import ACTION, APP
 from feed import Feed
 from gi.repository import Gio, GLib
+from health import SamplingStatus
 from history import Timeline
 from login import Login, LoginError
 from memory_session import MemorySession, SessionError, receive, switch
@@ -17,6 +18,7 @@ class Resident(Gio.Application):
     def __init__(self, session):
         super().__init__(application_id=APP, flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.session = session
+        self.sampling = SamplingStatus(self)
         self.feed = None
         self.opening = False
         self.transfer = None
@@ -77,6 +79,7 @@ class Resident(Gio.Application):
         elif not self.opening and not self.closing:
             frame["hardware"] = {"gpu_state": "后台未探测"}
             self.session.line.append(frame, self.session.pins)
+            self.sampling.update(frame, self.session.line, self.feed)
             self.status.set_state(GLib.Variant("(su)", ("background", len(self.session.line.points))))
 
     def export(self):

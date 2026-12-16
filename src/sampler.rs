@@ -28,6 +28,7 @@ pub struct Frame {
     pub processes: Vec<Process>,
     pub unreadable: usize,
     pub dropped: u64,
+    pub engine_backlog: u8,
 }
 
 pub struct Sampler {
@@ -253,6 +254,7 @@ impl Sampler {
             processes,
             unreadable,
             dropped: 0,
+            engine_backlog: 0,
         })
     }
 }

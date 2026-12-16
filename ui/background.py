@@ -16,7 +16,7 @@ STATUS = {
 }
 
 
-def remote(stop=False):
+def remote(stop=False, *, sampling=False):
     """Address an already running application, never activate one to stop it."""
     try:
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -28,6 +28,15 @@ def remote(stop=False):
             return bus.call_sync(owner, PATH, "org.gtk.Actions", method, args, None,
                                  Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()
 
+        if sampling:
+            import json
+            from health import ACTION as stats, validate
+            (_, _, states), = call("Describe", GLib.Variant("(s)", (stats,)))
+            if not states or not validate(states[0]):
+                print("尚无有效采样状态")
+                return 1
+            print(json.dumps(states[0], sort_keys=True, separators=(",", ":")))
+            return 0
         (_, _, states), = call("Describe", GLib.Variant("(s)", (ACTION,)))
         state, count = states[0]
         if stop and state in ("armed", "background"):
@@ -40,7 +49,7 @@ def remote(stop=False):
         if any(error.matches(Gio.dbus_error_quark(), kind)
                for kind in (Gio.DBusError.SERVICE_UNKNOWN, Gio.DBusError.NAME_HAS_NO_OWNER)):
             print("当前没有运行中的天空洞察")
-            return 0
+            return 1 if sampling else 0
     except (KeyError, ValueError, IndexError, TypeError):
         pass
     print("无法核对会话中的天空洞察，请从应用菜单打开。")
@@ -49,9 +58,11 @@ def remote(stop=False):
 
 class Background:
     def __init__(self, record):
+        from health import SamplingStatus
         from widgets import box, button, label
 
         self.record, self.app = record, record.app
+        self.sampling = SamplingStatus(self.app)
         self.login = Login()
         self.at_login = False
         self.session = self.app.get_dbus_connection() is not None

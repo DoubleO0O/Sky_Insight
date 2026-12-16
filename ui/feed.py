@@ -56,6 +56,7 @@ class Feed:
         with self.lock:
             if self.closed:
                 return
+            frame["view_backlog"] = int(self.pending is not None)
             if self.pending is None:
                 GLib.idle_add(self.deliver)
             else:

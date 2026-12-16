@@ -11,6 +11,7 @@ from groups import application_key, display_name, task_name
 from model import identity
 
 TOP = 5
+TASK_LIMIT = 90_000
 PARTNER_LIMIT = 16
 METRICS = {
     "cpu": ("CPU 忙碌", "%"),
@@ -222,6 +223,10 @@ class Timeline:
         self._trim()
 
     @property
+    def task_count(self):
+        return self._items
+
+    @property
     def estimated_bytes(self):
         overhead = getsizeof(self.points) + getsizeof(self._weights)
         if not self.points:
@@ -244,7 +249,7 @@ class Timeline:
             self._span_ms -= self._weights.popleft()
 
     def _trim(self):
-        while len(self.points) > 1 and (self._span_ms > self.minutes * 60000 or self._items > 90000):
+        while len(self.points) > 1 and (self._span_ms > self.minutes * 60000 or self._items > TASK_LIMIT):
             self._discard()
 
     def append(self, frame, pins=frozenset()):
