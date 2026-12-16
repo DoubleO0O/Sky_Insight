@@ -26,6 +26,8 @@ class Dashboard:
         self.data = defaults()
         self.windows = []
         self.outputs = Gdk.Display.get_default().get_monitors()
+        self.output_handlers = {}
+        self.pending_output_change = None
         self.change_id = self.outputs.connect("items-changed", self.changed_outputs)
         self.busy = True
         self.closed = False
@@ -34,6 +36,7 @@ class Dashboard:
         head = box()
         head.append(label("监控屏", "title", hexpand=True))
         self.profiles = Gtk.DropDown.new_from_strings([])
+        self.profile_names = ()
         self.profiles.connect("notify::selected", self.change_profile)
         head.append(self.profiles)
         head.append(button("复制为新布局", self.duplicate, icon="list-add-symbolic"))
@@ -133,7 +136,12 @@ class Dashboard:
 
     def reset(self, index=0):
         self.busy = True
-        self.profiles.set_model(Gtk.StringList.new([p["name"] for p in self.data["profiles"]]))
+        # Replacing the model inside notify::selected queues another notify,
+        # including after this method returns. Switch profiles in place.
+        names = tuple(p["name"] for p in self.data["profiles"])
+        if names != self.profile_names:
+            self.profiles.set_model(Gtk.StringList.new(names))
+            self.profile_names = names
         self.profiles.set_selected(self.data["selected"])
         p = self.profile
         self.name.set_text(p["name"])
@@ -181,8 +189,9 @@ class Dashboard:
         return True
 
     def change_profile(self, picker, *_):
-        if not self.busy and picker.get_selected() < len(self.data["profiles"]):
-            self.data["selected"] = picker.get_selected()
+        selected = picker.get_selected()
+        if not self.busy and selected != self.data["selected"] and selected < len(self.data["profiles"]):
+            self.data["selected"] = selected
             self.reset()
 
     def change_card(self, picker, *_):
@@ -268,9 +277,29 @@ class Dashboard:
             self.profile.update(opacity=self.opacity.get_value_as_int(), refresh=RATES[self.rate.get_selected()])
             self.sync()
 
+    def queue_output_change(self, *_):
+        # Wayland advertises an output before the connector and mode arrive.
+        # Coalesce these property updates to avoid fullscreen request loops.
+        if not self.closed and not self.pending_output_change:
+            self.pending_output_change = GLib.idle_add(self.update_output_names)
+
+    def update_output_names(self):
+        self.pending_output_change = None
+        self.changed_outputs()
+        return GLib.SOURCE_REMOVE
+
     def changed_outputs(self, *_):
         if self.closed:
             return
+        current_set = set(self.outputs)
+        for monitor in self.output_handlers.keys() - current_set:
+            for handler in self.output_handlers.pop(monitor):
+                monitor.disconnect(handler)
+        for monitor in current_set - self.output_handlers.keys():
+            self.output_handlers[monitor] = [
+                monitor.connect("notify::" + prop, self.queue_output_change)
+                for prop in ("connector", "geometry", "valid")
+            ]
         previous = self.busy
         self.busy = True
         outputs = monitors(self.outputs)
@@ -350,4 +379,10 @@ class Dashboard:
     def close(self):
         self.closed = True
         self.outputs.disconnect(self.change_id)
+        if self.pending_output_change:
+            GLib.source_remove(self.pending_output_change)
+        for monitor, handlers in self.output_handlers.items():
+            for handler in handlers:
+                monitor.disconnect(handler)
+        self.output_handlers.clear()
         self.close_windows()

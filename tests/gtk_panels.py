@@ -1,5 +1,6 @@
 """Exercise the GTK layout editor and installed multi-output Wayland screens."""
 
+import faulthandler
 import json
 import os
 import subprocess
@@ -126,17 +127,22 @@ def steps():
     yield 300
     assert not page.windows
     if installed:
+        primary = sway("-t", "get_outputs")[0]["name"]
         sway("create_output")
-        yield from wait(lambda: len(page.output_ids) >= 3, "secondary monitor unavailable")
-        second = page.output_ids[2]
-        primary = page.output_ids[1]
+        new_outputs = [o["name"] for o in sway("-t", "get_outputs") if o["name"] != primary]
+        assert len(new_outputs) == 1, new_outputs
+        second = new_outputs[0]
+        yield from wait(lambda: second in page.output_ids and primary in page.output_ids,
+                        "secondary connector missing from editor")
         print("monitor names", page.output_ids, flush=True)
         sway("output", second, "mode", "1366x768", "pos", "1920", "0")
         yield 750
+        print("requesting secondary fullscreen", flush=True)
         page.outputs_picker.set_selected(page.output_ids.index(second))
         page.open("fullscreen")
         monitor = page.windows[0]
         yield from wait(lambda: monitor.window.is_fullscreen() and placement(monitor) == second, "not on requested output")
+        print("secondary mapped, switching profile", flush=True)
         page.profiles.set_selected(1)
         page.outputs_picker.set_selected(page.output_ids.index(primary))
         page.open("fullscreen")
@@ -158,6 +164,13 @@ def steps():
         print("PASS visible fallback and reconnection", flush=True)
     else:
         page.open("window")
+        original = page.data["selected"]
+        page.profiles.set_selected(1)
+        yield 150
+        assert page.profile is not page.windows[0].profile
+        page.profiles.set_selected(original)
+        yield 150
+        assert page.profile is page.windows[0].profile
     page.restore.set_active(True)
     page.save_button.emit("clicked")
     yield from wait(lambda: page.save_button.get_sensitive(), "save pending")
@@ -183,9 +196,11 @@ def advance(scenario):
 
 
 def run():
+    faulthandler.dump_traceback_later(35 if installed else 18, exit=True)
     scenario = steps()
     GLib.timeout_add(100, advance, scenario)
     code = app.run(["panels-test"])
+    faulthandler.cancel_dump_traceback_later()
     if errors:
         raise AssertionError(errors)
     assert not code and app.feed is None and not app.dashboard.windows
