@@ -1,7 +1,7 @@
 """Interactive, read-only timeline. No controls from the live process table."""
 from gi.repository import Gtk, Pango
 
-from history import METRICS, TOP, aggregate, describe, events, select_peak
+from history import METRICS, TOP, aggregate, describe, events, find_consumer, matching_consumers, select_peak
 from model import percent, size, stamp
 from widgets import box, button, label
 
@@ -87,6 +87,15 @@ class TimelineView:
         panel.append(self.range_note)
         body.append(panel)
 
+        lookup = box()
+        self.query = ""
+        self.lookup = Gtk.SearchEntry(placeholder_text="查找已记录的进程、应用或 PID", hexpand=True)
+        self.lookup.set_tooltip_text("按回车从最新记录向前查找。输入 PID 时只匹配完整数字。")
+        self.lookup.connect("activate", self.find_task)
+        self.lookup.connect("search-changed", self.clear_query)
+        lookup.append(self.lookup)
+        lookup.append(button("向前查找", self.find_task))
+        body.append(lookup)
         details = self.details = box(spacing=12, homogeneous=True)
         tasks = box(True, 8, "surface")
         tasks.add_css_class("history-panel")
@@ -137,6 +146,22 @@ class TimelineView:
     def resize(self, width):
         self.details.set_orientation(Gtk.Orientation.VERTICAL if width < 850 else Gtk.Orientation.HORIZONTAL)
         self.details.set_homogeneous(width >= 850)
+
+    def clear_query(self, *_):
+        if self.query and self.lookup.get_text().strip() != self.query:
+            self.query = ""
+            self.show()
+
+    def find_task(self, *_):
+        query = self.lookup.get_text().strip()
+        before = self.selected if self.query == query else None
+        point = find_consumer(self.points, query, before)
+        self.query = query
+        if point:
+            self.selected = point.key
+        self.show()
+        if query and not point:
+            self.range_note.set_text("保留的记录中没有匹配项。短任务和未进入排行的进程可能未被记录。")
 
     def export(self, *_):
         from report_view import ReportWindow
@@ -269,20 +294,24 @@ class TimelineView:
         if current.seq != self.last_event_seq:
             self.event_list()
             self.last_event_seq = current.seq
-        self.foot.set_text(f"仅记录启用期间的采样。每项保留前 {TOP} 名和固定关注项。"
+        self.foot.set_text(f"仅记录启用期间的采样。每项保留前 {TOP} 名、固定关注项及最多 16 个已识别的 Gallery 进程。"
                            f"共 {n} 点，{self.app.timeline.gaps} 次中断。历史只读，未记录的时段无法恢复。")
 
     def fill_details(self, current):
-        ordering = rank(current.tasks, self.metric)
-        self.tasks_title.set_text("同期 CPU 排行" if self.metric in ("net_up","net_down","gpu") else "当时的主要进程")
+        tasks = matching_consumers(current, self.query) if self.query else current.tasks
+        ordering = rank(tasks, self.metric)
+        title = "同期 CPU 排行" if self.metric in ("net_up","net_down","gpu") else "当时的主要进程"
+        self.tasks_title.set_text(f"此时匹配 {len(tasks)} 项 · 前 {TOP} 名" if self.query else title)
         for index, (name, amount) in enumerate(self.rankings):
             if index >= len(ordering):
                 name.set_text("")
+                name.set_tooltip_text(None)
                 amount.set_text("")
                 continue
             task = ordering[index]
             suffix = "" if task.key(current.boot) in self.app.table.live else " · 已退出或不可见"
             name.set_text(f"{task.name}  ·  {task.pid}{suffix}")
+            name.set_tooltip_text(f"{task.name}  ·  PID {task.pid}  ·  启动标识 {task.start} ticks{suffix}")
             amount.set_text(format_task(task, self.metric))
         self.findings.set_text(describe(current))
         missing = [key for key, metric in (("GPU",current.gpu),("CPU PSI",current.cpu_psi),

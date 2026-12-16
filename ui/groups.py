@@ -3,8 +3,24 @@
 import re
 from collections import defaultdict
 
+ROLES = {"main": "主程序", "sandbox": "隔离环境", "decoder": "解码器"}
+
+
+def application_key(task):
+    if member := task.get("gallery"):
+        return f"gallery:{member['pid']}:{member['start']}"
+    return task.get("scope")
+
+
+def task_name(task):
+    if member := task.get("gallery"):
+        return "Sky Gallery · " + ROLES[member["role"]]
+    return task["name"]
+
 
 def display_name(scope):
+    if scope.startswith("gallery:"):
+        return "Sky Gallery"
     unit = scope.rsplit("/", 1)[-1].removeprefix("app-")
     if unit.endswith(".scope"):
         unit = unit[:-6].rsplit("-", 1)[0]
@@ -17,7 +33,7 @@ def application_rows(records, ordered, collapsed):
     groups = {}
     for key in ordered:
         task = records[key]
-        scope = task.get("scope")
+        scope = application_key(task)
         uid = task.get("uid")
         if task.get("exited") or not scope or uid is None:
             groups[key] = [key]

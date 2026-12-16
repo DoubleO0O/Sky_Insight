@@ -1,5 +1,6 @@
 //! A private, read-only NDJSON stream. No listening socket, privilege or daemon.
 mod counters;
+mod gallery;
 mod procfs;
 mod sampler;
 

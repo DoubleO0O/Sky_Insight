@@ -5,10 +5,11 @@ from heapq import nlargest
 from hashlib import blake2s
 from math import ceil
 
-from groups import display_name
+from groups import application_key, display_name, task_name
 from model import identity, percent, size
 
 TOP = 5
+PARTNER_LIMIT = 16
 METRICS = {
     "cpu": ("CPU 忙碌", "%"),
     "memory": ("内存占用", "%"),
@@ -104,22 +105,26 @@ def digest(frame, pins, top=TOP):
         candidates = (p for p in tasks if value(p) is not None and (column != "io" or value(p) > 0))
         for task in nlargest(top, candidates, key=value):
             chosen[identity(frame, task)] = task
-    if pins:
-        for task in tasks:
+    partner_count = 0
+    for task in tasks:
+        if task.get("gallery") and partner_count < PARTNER_LIMIT:
+            chosen[identity(frame, task)] = task
+            partner_count += 1
+        elif pins:
             key = identity(frame, task)
             if key in pins:
                 chosen[key] = task
     compact = []
     for key, task in chosen.items():
         io = task.get("io_rates") or {}
-        scope = task.get("scope")
+        scope = application_key(task)
         group = name = None
         if scope and task.get("uid") is not None:
             # Keep only a local opaque grouping key, not a cgroup path.
             source = f"{frame['boot']}:{task['uid']}:{scope}"
             group = blake2s(source.encode(), digest_size=16).hexdigest()
             name = display_name(scope)
-        compact.append(Consumer(task["pid"], task["start"], task["name"], task.get("cpu"),
+        compact.append(Consumer(task["pid"], task["start"], task_name(task), task.get("cpu"),
                                 task.get("rss"), io.get("read"), io.get("write"), key in pins, group, name))
     return Point(frame["sequence"], frame["boot"], frame["wall_ms"], frame["elapsed_ms"],
                  frame.get("window_ms"), None, (frame.get("cpu") or {}).get("busy"),
@@ -128,6 +133,24 @@ def digest(frame, pins, top=TOP):
                  complete_sum(nets, "rx_bps"), complete_sum(nets, "tx_bps"),
                  pressure("cpu"), pressure("memory"), pressure("io"), sys.get("swap_out_bps"),
                  gpu, tuple(compact), (len(disks), len(nets), (frame.get("hardware") or {}).get("gpu_state")))
+
+
+def matching_consumers(point, query):
+    word = query.strip().casefold()
+    if word.isdecimal():
+        return [task for task in point.tasks if str(task.pid) == word]
+    return [task for task in point.tasks if word in task.name.casefold() or word in (task.app_name or "").casefold()]
+
+
+def find_consumer(points, query, before=None):
+    if not query.strip():
+        return None
+    end = next((i for i, p in enumerate(points) if p.key == before), len(points))
+    for offset in range(len(points)):
+        point = points[end - offset - 1]
+        if matching_consumers(point, query):
+            return point
+    return None
 
 
 def gap_reason(prev, point, expected_ms):

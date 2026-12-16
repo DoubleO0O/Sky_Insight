@@ -30,6 +30,7 @@ pub struct Frame {
 }
 
 pub struct Sampler {
+    desktop: Option<crate::gallery::Installation>,
     boot: String,
     origin: Instant,
     last: Option<Instant>,
@@ -124,6 +125,7 @@ impl Sampler {
             return Err(io::Error::other("boot identity unavailable"));
         }
         Ok(Self {
+            desktop: None,
             boot,
             hz,
             page_size,
@@ -167,6 +169,9 @@ impl Sampler {
             .map(|old| System::sample(old, window, self.page_size));
         self.system.clone_from(&system);
         let mut unreadable = 0;
+        if self.system.is_some() && self.sequence.is_multiple_of(30) {
+            self.desktop = crate::gallery::Installation::detect();
+        }
         let mut processes = Vec::with_capacity(self.previous.len());
         for item in fs::read_dir("/proc")? {
             let Ok(entry) = item else {
@@ -191,6 +196,9 @@ impl Sampler {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 _ => unreadable += 1,
             }
+        }
+        if let Some(installation) = &self.desktop {
+            installation.identify(&mut processes);
         }
         self.previous.clear();
         self.previous

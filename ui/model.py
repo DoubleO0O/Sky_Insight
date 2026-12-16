@@ -3,6 +3,8 @@ from collections import deque
 from datetime import datetime
 import math
 
+from groups import application_key, display_name, task_name
+
 STATES = {
     "R": "运行", "S": "睡眠", "D": "等待 I/O", "T": "已暂停",
     "t": "跟踪停止", "Z": "僵尸", "X": "已退出", "I": "空闲",
@@ -119,8 +121,8 @@ class ProcessTable:
         query = self.query.strip().casefold()
         if not query:
             return True
-        from groups import display_name
-        application = display_name(row["scope"]).casefold() if row.get("scope") else ""
+        group = application_key(row)
+        application = display_name(group).casefold() if group else ""
         for word in query.split():
             if word.startswith("uid:"):
                 if word[4:] != str(row["uid"]):
@@ -132,7 +134,7 @@ class ProcessTable:
                 if word[4:] != str(row["pid"]):
                     return False
             elif (word not in row["name"].casefold() and word not in str(row["pid"])
-                  and word not in application):
+                  and word not in application and word not in task_name(row).casefold()):
                 return False
         return True
 
@@ -171,7 +173,8 @@ class ProcessTable:
             visible = dict(rendered)
             sorted_keys = list(visible)
             if not self.query:
-                active_apps = {(k[0], "app", p["uid"], p["scope"]) for k, p in self.live.items() if p.get("scope")}
+                active_apps = {(k[0], "app", p["uid"], group) for k, p in self.live.items()
+                               if (group := application_key(p))}
                 self.collapsed.intersection_update(self.live.keys() | active_apps)
         if self.hold_order:
             old = [k for k in self.order if k in visible]
@@ -222,7 +225,7 @@ class ProcessTable:
                 prefix += "归属未知 · "
             elif row.get("depth"):
                 prefix += "└  "
-        return (prefix + row["name"], str(row["pid"]), state,
+        return (prefix + task_name(row), str(row["pid"]), state,
                 percent(item_cpu(row, len(self.frame["cores"]), self.normalized)),
                 size(row["rss"], self.binary), str(row["threads"]),
                 str(row["uid"]) if row["uid"] is not None else "—",

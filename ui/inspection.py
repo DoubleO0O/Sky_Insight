@@ -6,6 +6,7 @@ from details import display
 from device_view import Sections
 from devices import speed
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+from groups import task_name
 from jobs import Reader
 from model import STATES, percent, size, stamp
 from widgets import box, button, label
@@ -242,6 +243,8 @@ class Inspector:
                 ),
                 ("应用单元", (p.get("scope") or "归属未知").split("/")[-1], "按系统分组"),
             ]
+            if member := p.get("gallery"):
+                info.append(("应用线索", task_name(p), f"主程序 PID {member['pid']} · 根据本机入口及父子关系识别"))
             io_rows = []
             for key, title in (
                 ("logical_read", "逻辑读取"),

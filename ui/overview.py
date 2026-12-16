@@ -2,6 +2,7 @@
 from gi.repository import Gtk, Pango
 
 from devices import speed
+from groups import task_name
 from history import evidence
 from model import percent, size, stamp
 from widgets import Metric, box, button, label
@@ -112,7 +113,7 @@ class Overview:
             for i, (name, value) in enumerate(group):
                 if i < len(current):
                     p = current[i]
-                    name.set_text(f"{p['name']}   ·   {p['pid']}")
+                    name.set_text(f"{task_name(p)}   ·   {p['pid']}")
                     value.set_text(percent(p["cpu"]) if metric == "cpu" else size(p["rss"], table.binary))
                 else:
                     name.set_text("—")

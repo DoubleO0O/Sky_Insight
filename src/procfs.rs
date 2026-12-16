@@ -98,6 +98,8 @@ pub struct Process {
     pub uid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gallery: Option<crate::gallery::Member>,
     pub ticks: u64,
     pub virtual_bytes: u64,
     pub rss: Option<u64>,
@@ -149,6 +151,7 @@ impl Process {
             ticks: user.checked_add(kernel)?,
             uid: None,
             scope: None,
+            gallery: None,
             cpu: None,
             io: None,
             io_rates: None,
