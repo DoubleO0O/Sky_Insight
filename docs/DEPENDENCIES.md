@@ -40,4 +40,5 @@
 - [内核 DRM 客户端统计](https://docs.kernel.org/gpu/drm-usage-stats.html)、[硬件监控](https://docs.kernel.org/hwmon/sysfs-interface.html)、[电源类接口](https://docs.kernel.org/power/power_supply_class.html)
 - [AMD 设备计数器](https://docs.kernel.org/gpu/amdgpu/driver-misc.html) 和 [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/)。后者按需调用已安装的程序，不随包分发。
 - [GTK ColumnView](https://docs.gtk.org/gtk4/class.ColumnView.html) 及 [PyGObject 安装说明](https://pygobject.gnome.org/getting_started.html)
+- [systemd 的本机服务管理接口](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html) 与 [XDG 桌面自动启动规范](https://specifications.freedesktop.org/autostart/latest/)。系统管理动作由 D-Bus 服务端授权，桌面登录项按配置目录优先级处理。
 - [Arch PKGBUILD](https://man.archlinux.org/man/PKGBUILD.5.en) 与 [Arch 官方包](https://archlinux.org/packages/)

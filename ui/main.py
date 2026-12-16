@@ -205,6 +205,7 @@ class Monitor(Gtk.Application):
     def build_navigation(self):
         from device_view import DeviceView
         from history import METRICS, Timeline
+        from management import Management
         from overview import Overview
         from timeline_view import TimelineView
         self.history_metrics = METRICS
@@ -212,6 +213,7 @@ class Monitor(Gtk.Application):
         self.overview = Overview(self)
         self.history_page = TimelineView(self)
         self.devices = DeviceView(self)
+        self.management = Management(self)
         self.stack = Gtk.Stack(vexpand=True, hexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.nav = box(True, 5, "sidebar")
         self.nav_buttons = {}
@@ -224,6 +226,7 @@ class Monitor(Gtk.Application):
         self.add_page("tasks", "应用与进程", "view-list-symbolic", self.content)
         self.add_page("history", "历史回溯", "document-open-recent-symbolic", self.history_page.widget)
         self.add_page("devices", "硬件与网络", "computer-symbolic", self.devices.widget)
+        self.add_page("management", "服务与启动", "system-run-symbolic", self.management.widget)
         self.nav.append(box(vexpand=True))
         self.nav_time = label("本地采样", "caption", align=.5)
         self.nav.append(self.nav_time)
@@ -292,6 +295,8 @@ class Monitor(Gtk.Application):
             self.overview.show()
         elif name == "devices":
             self.devices.show()
+        elif name == "management":
+            self.management.show()
         if hasattr(self, "controls"):
             self.controls.update()
 
@@ -306,6 +311,7 @@ class Monitor(Gtk.Application):
             "<Control>2": lambda: self.open_page("tasks"),
             "<Control>3": lambda: self.open_page("history"),
             "<Control>4": lambda: self.open_page("devices"),
+            "<Control>5": lambda: self.open_page("management"),
             "<Control>i": self.inspect_selected,
             "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
@@ -323,6 +329,8 @@ class Monitor(Gtk.Application):
             self.set_accels_for_action("win." + name, [key])
 
     def on_close(self, *args):
+        if not self.emergency:
+            self.management.close()
         self.controls.close()
         for opened in (self.inspector, self.owners, self.report_window):
             if opened:

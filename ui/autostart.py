@@ -1,0 +1,271 @@
+"""Reversible XDG autostart overrides. Never launch an entry or edit system files."""
+
+import base64
+import os
+import re
+import shutil
+import stat
+import tempfile
+from configparser import ConfigParser
+from configparser import Error as ParseError
+from hashlib import sha256
+from pathlib import Path
+
+from services import Refused
+
+LIMIT = 256 * 1024
+MARKER = b"# Sky Insight autostart v1 "
+OVERRIDE = (
+    b"[Desktop Entry]\nType=Application\nName=Sky Insight override\nHidden=true\n"
+)
+GROUP = "Desktop Entry"
+
+
+def digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def read_entry(path, local):
+    if path.is_symlink():
+        raise Refused("符号链接只读")
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
+        meta = os.fstat(stream.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > LIMIT:
+            raise Refused("不是可编辑的常规启动文件")
+        if local and (meta.st_uid != os.geteuid() or meta.st_nlink != 1):
+            raise Refused("所有者不符或文件有多个链接")
+        data = stream.read(LIMIT + 1)
+        if len(data) > LIMIT or b"\x00" in data:
+            raise Refused("启动文件过大或含无效内容")
+        return data, stat.S_IMODE(meta.st_mode)
+
+
+def properties(data):
+    parser = ConfigParser(
+        interpolation=None, delimiters=("=",), comment_prefixes=("#",)
+    )
+    parser.optionxform = str
+    parser.read_string(data.decode("utf-8"))
+    if (
+        GROUP not in parser
+        or parser.defaults()
+        or parser[GROUP].get("Type") != "Application"
+    ):
+        raise Refused("无效的桌面应用条目")
+    fields = parser[GROUP]
+    if fields.get("Hidden", "false") not in ("true", "false"):
+        raise Refused("无法确认 Hidden 设置")
+    return fields
+
+
+def rewrite(data, enabled):
+    """Retain original line endings and keys, including desktop actions."""
+    lines = data.splitlines(keepends=True)
+    inside = False
+    index = None
+    old = b""
+    for i, line in enumerate(lines):
+        if line.strip().startswith(b"["):
+            inside = line.strip() == b"[Desktop Entry]"
+            if inside:
+                index = i + 1
+        elif inside and re.match(rb"^\s*Hidden\s*=", line):
+            old, index = line, i
+            break
+    if index is None or index > len(lines) or not lines[index - 1].endswith(b"\n"):
+        raise Refused("无法安全修改此启动项")
+    eol = b"\r\n" if b"\r\n" in data else b"\n"
+    value = b"Hidden=false" if enabled else b"Hidden=true"
+    lines[index : index + bool(old)] = [value + eol]
+    body = b"".join(lines)
+    payload = base64.b64encode(old).decode("ascii") or "-"
+    return MARKER + f"{digest(data)} {digest(body)} {index} {payload}\n".encode() + body
+
+
+def original(data):
+    """Reconstruct the exact pre-edit bytes only if no outside change occurred."""
+    if not data.startswith(MARKER):
+        raise Refused("没有可恢复的修改")
+    header, _, body = data[len(MARKER) :].partition(b"\n")
+    try:
+        before, after, offset, old = header.decode("ascii").split()
+        if after != digest(body):
+            raise ValueError
+        if before == "-" and body == OVERRIDE and offset == old == "-":
+            return None
+        index = int(offset)
+        lines = body.splitlines(keepends=True)
+        if not 0 < index < len(lines) or not lines[index].startswith(b"Hidden="):
+            raise ValueError
+        saved = b"" if old == "-" else base64.b64decode(old, validate=True)
+        if saved and not re.fullmatch(
+            rb"[ \t]*Hidden[ \t]*=[ \t]*(true|false)[ \t]*(?:\r?\n)?", saved
+        ):
+            raise ValueError
+        lines[index : index + 1] = [saved] if saved else []
+        value = b"".join(lines)
+        if digest(value) != before:
+            raise ValueError
+        return value
+    except (UnicodeError, ValueError) as exc:
+        raise Refused("修改后的文件已发生变化，无法自动还原") from exc
+
+
+class DesktopEntries:
+    def __init__(self, folders=None, desktops=None):
+        if folders is None:
+            home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+            if not home.is_absolute():
+                home = Path.home() / ".config"
+            system = (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":")
+            folders = [
+                home / "autostart",
+                *(Path(d) / "autostart" for d in system if d.startswith("/")),
+            ]
+        self.folders = list(dict.fromkeys(folders))
+        self.user = self.folders[0]
+        self.desktops = (
+            set(os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"))
+            if desktops is None
+            else desktops
+        )
+
+    def list(self):
+        names = set()
+        for folder in self.folders:
+            try:
+                names.update(
+                    p.name for p in folder.iterdir() if p.name.endswith(".desktop")
+                )
+            except FileNotFoundError:
+                continue
+        return [self.detail(name) for name in sorted(names, key=str.casefold)]
+
+    def locate(self, name):
+        if (
+            not name.endswith(".desktop")
+            or name != Path(name).name
+            or any(ord(c) < 32 for c in name)
+        ):
+            raise Refused("无效的启动项名称")
+        for folder in self.folders:
+            path = folder / name
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            if folder.is_symlink():
+                raise Refused("链接目录中的启动项只读")
+            raw, mode = read_entry(path, folder == self.user)
+            return path, raw, mode
+        raise Refused("启动项已移除")
+
+    def detail(self, name):
+        item = {
+            "name": name,
+            "title": name,
+            "scope": "desktop",
+            "protected": True,
+            "enabled": None,
+            "restore": False,
+            "reason": "",
+            "source": "",
+            "revision": "",
+        }
+        try:
+            path, data, _ = self.locate(name)
+            fields = properties(data)
+            user = path.parent == self.user
+            item.update(
+                source="用户" if user else "系统",
+                revision=digest(os.fsencode(path) + b"\0" + data),
+            )
+            stored = user and data.startswith(MARKER)
+            previous = original(data) if stored else data
+            title_fields = fields
+            if stored and previous is None:
+                for folder in self.folders[1:]:
+                    try:
+                        title_fields = properties(read_entry(folder / name, False)[0])
+                        break
+                    except FileNotFoundError:
+                        continue
+            title = title_fields.get("Name[zh_CN]") or title_fields.get("Name") or name
+            enabled = fields.get("Hidden", "false") == "false"
+            only = set(fields.get("OnlyShowIn", "").split(";")) - {""}
+            exclude = set(fields.get("NotShowIn", "").split(";")) - {""}
+            reasons = []
+            if (only and not only & self.desktops) or exclude & self.desktops:
+                reasons.append("不适用于当前桌面")
+            if (program := fields.get("TryExec")) and not shutil.which(program):
+                reasons.append("所需程序不可用")
+            if fields.get("X-GNOME-Autostart-enabled") == "false":
+                reasons.append("GNOME 单独禁用了此项")
+            protected = (
+                not stored and not enabled and (not user or not fields.get("Exec"))
+            )
+            if protected:
+                reasons.append("原始条目不可直接启用")
+            item.update(
+                title=title,
+                enabled=enabled,
+                protected=protected,
+                restore=stored,
+                reason=" · ".join(reasons),
+            )
+        except (OSError, ValueError, UnicodeError, ParseError, Refused) as exc:
+            item["reason"] = (
+                str(exc) if isinstance(exc, Refused) else "不可读或格式不兼容"
+            )
+        return item
+
+    def perform(self, expected, action):
+        name = expected["name"]
+        before = self.detail(name)
+        if before != expected or before["protected"]:
+            raise Refused("条目已变化或受保护，未进行修改")
+        path, data, mode = self.locate(name)
+        if digest(os.fsencode(path) + b"\0" + data) != before["revision"]:
+            raise Refused("文件已变化，未进行修改")
+        local = path.parent == self.user
+        if before["restore"] and action == "restore":
+            output = original(data)
+        elif not before["restore"] and action == (
+            "disable" if before["enabled"] else "enable"
+        ):
+            if local:
+                output = rewrite(data, action == "enable")
+            else:
+                output = MARKER + f"- {digest(OVERRIDE)} - -\n".encode() + OVERRIDE
+        else:
+            raise Refused("操作不适用于当前启动项")
+        self.user.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.user.is_symlink() or self.user.stat().st_uid != os.geteuid():
+            raise Refused("当前配置目录不属于本用户或是符号链接")
+        dest = self.user / name
+        if output is None:
+            if not local or read_entry(dest, True)[0] != data:
+                raise Refused("覆盖文件已改变")
+            dest.unlink()  # Only the exact, program-created Hidden=true override.
+        else:
+            if len(output) > LIMIT:
+                raise Refused("修改后的文件过大，原文件已保留")
+            fd, filename = tempfile.mkstemp(prefix=".sky-insight-", dir=self.user)
+            temporary = Path(filename)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(output)
+                    stream.flush()
+                    os.fchmod(stream.fileno(), mode & 0o777 if local else 0o600)
+                    os.fsync(stream.fileno())
+                if self.detail(name) != before:
+                    raise Refused("条目在保存前已改变")
+                if local:
+                    os.replace(temporary, dest)
+                else:
+                    os.link(temporary, dest)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return self.detail(name)

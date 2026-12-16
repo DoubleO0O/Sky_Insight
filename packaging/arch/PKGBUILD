@@ -9,7 +9,9 @@ arch=('x86_64')
 url='https://github.com/DoubleO0O/Sky_Insight'
 depends=('glibc' 'gcc-libs' 'gtk4>=4.12' 'python' 'python-gobject' 'python-cairo')
 makedepends=('rust')
-optdepends=('noto-fonts-cjk: Chinese glyphs')
+optdepends=('noto-fonts-cjk: Chinese glyphs'
+            'systemd: System and user service management'
+            'polkit: Authorization for permitted system service operations')
 source=("sky-insight-source.tar" "sky-insight-vendor.tar")
 sha256sums=('SOURCE_SHA256' 'VENDOR_SHA256')
 
