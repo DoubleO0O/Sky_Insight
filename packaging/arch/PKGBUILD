@@ -1,0 +1,60 @@
+# scripts/prepare-arch.sh fills the revision and checksums in an isolated directory.
+pkgname=sky-insight
+pkgver=0.1.0.r0
+pkgrel=1
+pkgdesc='Native system and process monitor for Linux desktops'
+arch=('x86_64')
+url='https://github.com/DoubleO0O/Sky_Insight'
+depends=('glibc' 'gcc-libs' 'gtk4>=4.12' 'python' 'python-gobject' 'python-cairo')
+makedepends=('rust')
+optdepends=('noto-fonts-cjk: Chinese glyphs')
+source=("sky-insight-source.tar" "sky-insight-vendor.tar")
+sha256sums=('SOURCE_SHA256' 'VENDOR_SHA256')
+
+prepare() {
+    cd "$srcdir/sky-insight"
+    mkdir -p .cargo
+    cat > .cargo/config.toml <<'CONFIG'
+[source.crates-io]
+replace-with = "local-vendor"
+[source.local-vendor]
+directory = "../vendor"
+[net]
+offline = true
+CONFIG
+}
+
+build() {
+    cd "$srcdir/sky-insight"
+    export CARGO_HOME="$srcdir/cargo" CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --frozen --release
+}
+
+check() {
+    cd "$srcdir/sky-insight"
+    export CARGO_HOME="$srcdir/cargo" CARGO_TARGET_DIR="$srcdir/target"
+    cargo test --frozen --workspace --release
+    python -B -m unittest discover -s tests
+    "$CARGO_TARGET_DIR/release/sky-insight-engine" --once |
+        python -c 'import json,sys; s=json.load(sys.stdin); assert s["schema"] == 1 and s["processes"]'
+}
+
+package() {
+    cd "$srcdir/sky-insight"
+    local appdir="$pkgdir/usr/lib/sky-insight"
+    local appid='io.github.DoubleO0O.SkyInsight'
+    install -Dm755 "$srcdir/target/release/sky-insight-engine" "$appdir/sky-insight-engine"
+    install -Dm755 packaging/arch/sky-insight "$pkgdir/usr/bin/sky-insight"
+    install -m644 ui/*.py ui/*.css ui/sky-insight.svg "$appdir"
+    printf '%s\n' "$pkgver-$pkgrel" > "$appdir/package-version"
+    install -Dm644 "packaging/arch/$appid.desktop" "$pkgdir/usr/share/applications/$appid.desktop"
+    install -Dm644 ui/sky-insight.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/$appid.svg"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/sky-insight/README.md"
+    install -Dm644 docs/DEPENDENCIES.md "$pkgdir/usr/share/doc/sky-insight/DEPENDENCIES.md"
+    local file crate
+    for file in "$srcdir"/vendor/*/{LICENSE*,COPYING*,NOTICE*}; do
+        [[ -f "$file" ]] || continue
+        crate=$(basename "$(dirname "$file")")
+        install -Dm644 "$file" "$pkgdir/usr/share/licenses/sky-insight/dependencies/$crate/$(basename "$file")"
+    done
+}
