@@ -21,7 +21,12 @@ print('ready',flush=True)
 sys.stdin.readline()
 """, probe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 assert child.stdout.readline().strip() == "ready"
-app = Monitor()
+emergency = "--emergency" in sys.argv
+if emergency and (os.getpid() != 1 or os.geteuid() == 0):
+    child.stdin.close()
+    child.wait(timeout=3)
+    raise SystemExit("emergency action test requires a dedicated unprivileged PID namespace")
+app = Monitor(emergency=emergency)
 checks = []
 failed = []
 
@@ -71,7 +76,7 @@ def steps():
     before = app.table.frame["sequence"]
     yield 1200
     check(app.table.frame["sequence"] > before and app.table.rows[0]["cpu"] is not None, "live numbers while sorting paused")
-    snapshot("worker-selected")
+    snapshot("emergency-selected" if emergency else "worker-selected")
     key("ctrl+p")
     yield 200
     frozen = app.table.frame["sequence"]
@@ -85,11 +90,30 @@ def steps():
     check(step > frozen and app.table.frame["sequence"] == step, "manual step paints one frame")
     key("ctrl+p")
     yield 200
-    child.stdin.close()
-    check(child.wait(timeout=3) == 0, "worker exits voluntarily")
+    if emergency:
+        key("ctrl+e")
+        yield 350
+        check(app.controls.pending is not None, "safe confirmation opens")
+        key("Escape")
+        yield 350
+        check(app.controls.pending is None and child.poll() is None, "keyboard cancellation preserves target")
+        xdo("search", "--onlyvisible", "--name", "Sky Insight", "windowfocus", "--sync")
+        key("ctrl+e")
+        yield 350
+        check(app.controls.pending is not None, "reconfirmed exact process")
+        key("Tab")
+        yield 150
+        key("Return")
+        yield 1000
+        check(child.poll() == -15, "confirmed only the selected worker terminated")
+        xdo("search", "--onlyvisible", "--name", "Sky Insight", "windowfocus", "--sync")
+    else:
+        child.stdin.close()
+        check(child.wait(timeout=3) == 0, "worker exits voluntarily")
     yield 1300
     check(app.table.selection().get("exited") and app.table.order[0] == app.table.selected, "selected row becomes inactive in place")
-    snapshot("worker-exited")
+    check(not app.controls.menu.get_sensitive(), "exited task cannot be targeted")
+    snapshot("emergency-exited" if emergency else "worker-exited")
     key("ctrl+l")
     yield 200
     check(not app.table.hold_order, "order resumed")

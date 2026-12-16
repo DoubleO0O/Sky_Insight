@@ -1,7 +1,11 @@
 """Sky Insight's native GTK4 shell."""
 import argparse
+import os
 from pathlib import Path
 import sys
+
+# Avoid creating a GPU rendering context for the process table.
+os.environ.setdefault("GSK_RENDERER", "cairo")
 
 import gi
 
@@ -9,6 +13,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
+from controls import ProcessControls
 from feed import Feed
 from model import ProcessTable, SORTS, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
@@ -18,8 +23,14 @@ VERSION = "0.1.0"
 
 
 class Monitor(Gtk.Application):
-    def __init__(self):
-        super().__init__(application_id="io.github.DoubleO0O.SkyInsight")
+    def __init__(self, emergency=False):
+        app_id = "io.github.DoubleO0O.SkyInsight"
+        flags = Gio.ApplicationFlags.FLAGS_NONE
+        if emergency:
+            app_id += ".Emergency"
+            flags = Gio.ApplicationFlags.NON_UNIQUE
+        super().__init__(application_id=app_id, flags=flags)
+        self.emergency = emergency
         self.window = None
         self.feed = None
         self.table = ProcessTable()
@@ -32,6 +43,9 @@ class Monitor(Gtk.Application):
             return
         self.window = Gtk.ApplicationWindow(application=self, title="天空洞察 · Sky Insight",
                                             default_width=1080, default_height=690)
+        if self.emergency:
+            self.window.set_title("应急进程表 · Sky Insight")
+            self.window.set_default_size(940, 560)
         self.window.add_css_class("insight")
         self.window.set_icon_name("io.github.DoubleO0O.SkyInsight")
         self.window.connect("close-request", self.on_close)
@@ -43,6 +57,8 @@ class Monitor(Gtk.Application):
         self.layout()
         self.shortcuts()
         self.window.present()
+        if self.emergency:
+            self.search.grab_focus()
         try:
             self.feed = Feed(self.receive)
         except OSError:
@@ -104,7 +120,7 @@ class Monitor(Gtk.Application):
         self.content = box(True, spacing=12, css="content")
         self.window.set_child(self.content)
         title = box(spacing=12)
-        title.append(label("应用与进程", "title", hexpand=True))
+        title.append(label("应急进程表" if self.emergency else "应用与进程", "title", hexpand=True))
         self.hold = button("暂停排序", self.hold_changed, "固定各行位置，继续刷新数值  Ctrl+L", toggle=True)
         self.freeze = button("暂停刷新", self.freeze_changed, "冻结当前显示，继续采样  Ctrl+P", toggle=True)
         title.append(self.hold)
@@ -117,7 +133,8 @@ class Monitor(Gtk.Application):
         self.memory = Metric("物理内存", (0.04, 0.65, 0.54), "已用 = MemTotal − MemAvailable。进程 RSS 含共享页，不能直接相加。")
         self.metrics.append(self.cpu.widget)
         self.metrics.append(self.memory.widget)
-        self.content.append(self.metrics)
+        if not self.emergency:
+            self.content.append(self.metrics)
 
         tools = box(spacing=10)
         self.search = Gtk.SearchEntry(placeholder_text="搜索进程名称或 PID    Ctrl+F", hexpand=True)
@@ -147,7 +164,12 @@ class Monitor(Gtk.Application):
         self.pin = button("固定关注", self.toggle_pin, "把进程置顶  Ctrl+D")
         actions.append(self.lock)
         actions.append(self.pin)
+        self.controls = ProcessControls(self)
+        actions.append(self.controls.menu)
         self.content.append(actions)
+        self.message = label('', 'warning', visible=False, wrap=True)
+        self.content.append(self.message)
+        self.notice_source = None
         self.footer = label("", "caption", ellipsize=Pango.EllipsizeMode.END)
         self.content.append(self.footer)
         self.selection_controls()
@@ -160,6 +182,7 @@ class Monitor(Gtk.Application):
             "<Control>k": lambda: self.toggle_lock(None),
             "<Control>d": lambda: self.toggle_pin(None),
             "F5": lambda: self.refresh(None),
+            "<Control>e": lambda: self.controls.request("terminate"),
             "<Control>q": lambda: self.window.close(),
         }
         for i, (key, callback) in enumerate(callbacks.items()):
@@ -170,11 +193,27 @@ class Monitor(Gtk.Application):
             self.set_accels_for_action("win." + name, [key])
 
     def on_close(self, *args):
+        self.controls.close()
+        if self.notice_source:
+            GLib.source_remove(self.notice_source)
+            self.notice_source = None
         if self.feed:
             self.feed.close()
             self.feed = None
         self.window = None
         return False
+
+    def notice(self, text):
+        self.message.set_text(text)
+        self.message.set_visible(True)
+        if self.notice_source:
+            GLib.source_remove(self.notice_source)
+        self.notice_source = GLib.timeout_add_seconds(6, self.clear_notice)
+
+    def clear_notice(self):
+        self.message.set_visible(False)
+        self.notice_source = None
+        return GLib.SOURCE_REMOVE
 
     def error(self, text):
         self.status.set_text(text)
@@ -258,6 +297,7 @@ class Monitor(Gtk.Application):
         visible = p is not None and self.table.selected in self.table.order
         self.lock.set_sensitive(visible)
         self.pin.set_sensitive(visible)
+        self.controls.update()
         self.lock.set_label("解除锁定" if self.table.locked else "锁定位置")
         self.pin.set_label("取消关注" if self.table.selected in self.table.pins else "固定关注")
         if visible:
@@ -281,9 +321,10 @@ class Monitor(Gtk.Application):
 def main():
     parser = argparse.ArgumentParser(description="天空洞察 · Sky Insight")
     parser.add_argument("--version", action="version", version=f"Sky Insight {VERSION}")
-    parser.parse_args()
+    parser.add_argument('--emergency', action='store_true', help='独立启动应急进程表')
+    args = parser.parse_args()
     GLib.set_application_name("天空洞察")
-    return Monitor().run([sys.argv[0]])
+    return Monitor(args.emergency).run([sys.argv[0]])
 
 
 if __name__ == "__main__":
