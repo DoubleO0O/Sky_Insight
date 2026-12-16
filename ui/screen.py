@@ -77,7 +77,9 @@ class Tile:
         value = getattr(points[-1], key)
         app = self.board.controller.app
         unit = METRICS[key][1]
-        if value is None:
+        if app.stream_error or app.last_sample is None:
+            text = "已过期"
+        elif value is None:
             text = "缺测"
         elif unit == "%":
             text = percent(value)

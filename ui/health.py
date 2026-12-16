@@ -97,6 +97,9 @@ class SamplingStatus:
         self.action.connect("change-state", lambda *_: None)
         app.add_action(self.action)
 
+    def invalidate(self):
+        self.action.set_state(self.variant("a{st}", {}))
+
     def update(self, frame, line, feed, recorder=None):
         data = self.counters.observe(frame, line, feed, recorder)
         self.action.set_state(self.variant("a{st}", data))

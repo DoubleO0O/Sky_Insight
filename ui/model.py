@@ -116,9 +116,9 @@ class ProcessTable:
         if not enabled and self.latest is not None and self.latest is not self.frame:
             self._show(self.latest)
 
-    def request_step(self):
+    def request_step(self, *, restarting=False):
         if self.frozen and self.latest:
-            self._step_after = self.latest["sequence"]
+            self._step_after = 0 if restarting else self.latest["sequence"]
 
     def matches(self, row):
         query = self.query.strip().casefold()

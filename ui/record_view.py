@@ -141,7 +141,9 @@ class RecordView:
     def refresh(self):
         line = self.app.timeline
         data = self.background.sampling.counters.data
-        if data:
+        if self.app.stream_error:
+            self.delay.set_text(self.app.stream_error)
+        elif data:
             self.delay.set_text(
                 f"扫描 {data['scan_us'] / 1000:.1f} ms    ·    采样到接收 {data['latency_ms']} ms    ·    "
                 f"采集器丢样 {data['engine_dropped']}    ·    界面跳帧 {data['view_dropped']}"

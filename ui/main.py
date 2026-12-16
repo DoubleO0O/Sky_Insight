@@ -22,7 +22,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from controls import ProcessControls
-from feed import Feed
+from feed import Feed, fresh
 from model import ProcessTable, SORTS, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
 
@@ -45,6 +45,10 @@ class Monitor(Gtk.Application):
         self.transfer = None
         self.window = None
         self.feed = None
+        self.stream_error = None
+        self.restarting = False
+        self.last_sample = None
+        self.watch_source = None
         self.table = ProcessTable()
         self.current_page = "tasks" if emergency else "overview"
         self.bits = False
@@ -79,6 +83,7 @@ class Monitor(Gtk.Application):
         self.window.present()
         if self.emergency:
             self.search.grab_focus()
+        self.watch_source = GLib.timeout_add(500, self.watch_feed)
         try:
             self.feed = Feed(self.receive, emergency=self.emergency)
             if not self.emergency:
@@ -425,6 +430,9 @@ class Monitor(Gtk.Application):
         if self.notice_source:
             GLib.source_remove(self.notice_source)
             self.notice_source = None
+        if self.watch_source:
+            GLib.source_remove(self.watch_source)
+            self.watch_source = None
         if self.feed:
             self.feed.close()
             self.feed = None
@@ -445,10 +453,55 @@ class Monitor(Gtk.Application):
         self.notice_source = None
         return GLib.SOURCE_REMOVE
 
+    def samples_current(self):
+        return (self.feed is not None and not self.stream_error and not self.restarting
+                and self.last_sample is not None and self.feed.child.poll() is None
+                and fresh(self.last_sample, self.timeline.expected_ms if self.timeline else 1000))
+
+    def watch_feed(self):
+        if self.feed and not self.stream_error and not self.transferring:
+            if self.last_sample is None:
+                if not fresh(self.feed.started_ms, 2000):
+                    self.error("等待首次采样超时")
+            elif not self.samples_current():
+                self.error("采样已过期")
+        return GLib.SOURCE_CONTINUE
+
     def error(self, text):
-        self.status.set_text(text)
+        self.stream_error = f"{text} · 读数已过期，按 F5 重试"
+        self.status.set_text(self.stream_error)
         self.status.add_css_class("warning")
         self.empty.set_text(text)
+        self.controls.close()
+        self.selection_controls()
+        if self.timeline is not None:
+            self.timeline.next_gap = "采样中断，重新建立基线"
+            self.record.background.sampling.invalidate()
+            self.record.refresh()
+            self.dashboard.refresh(force=True)
+
+    def reopen_feed(self, reaped=True):
+        self.restarting = False
+        if not self.window:
+            return GLib.SOURCE_REMOVE
+        if not reaped:
+            self.error("仍在等待原采集器退出")
+            return GLib.SOURCE_REMOVE
+        self.feed = None
+        self.last_sample = None
+        self.table.request_step(restarting=True)
+        try:
+            self.feed = Feed(self.receive, emergency=self.emergency)
+            if self.timeline is not None:
+                self.feed.send(f"interval {self.timeline.expected_ms}")
+                if not self.probe:
+                    from probe import Probe
+                    self.probe = Probe()
+            self.stream_error = None
+            self.status.set_text("正在重新读取数据…")
+        except OSError:
+            self.error("无法重新启动采集器，请检查安装是否完整")
+        return GLib.SOURCE_REMOVE
 
     def receive(self, frame):
         if self.transferring:
@@ -456,6 +509,12 @@ class Monitor(Gtk.Application):
         if "error" in frame:
             self.error(frame["error"])
             return
+        if not fresh(frame["elapsed_ms"], self.timeline.expected_ms if self.timeline else 1000):
+            self.error("收到过期采样")
+            return
+        recovering = self.stream_error is not None or self.last_sample is None
+        self.stream_error = None
+        self.last_sample = frame["elapsed_ms"]
         if self.probe:
             frame["hardware"] = self.probe.snapshot()
         if self.timeline is not None:
@@ -464,10 +523,10 @@ class Monitor(Gtk.Application):
             self.record.background.progress()
             self.record.background.sampling.update(frame, self.timeline, self.feed, self.record.recorder)
             self.record.receive(point)
-            self.dashboard.refresh()
+            self.dashboard.refresh(force=recovering)
         painted = self.table.accept(frame)
         if self.current_page == "tasks":
-            if painted:
+            if painted or recovering:
                 self.render()
         else:
             if self.current_page == "history" and self.history_page.archive is not None:
@@ -498,8 +557,10 @@ class Monitor(Gtk.Application):
         self.empty.set_text("没有匹配的进程")
         self.selection_controls()
         status = "显示已暂停" if table.frozen else "实时监控"
-        self.status.set_text(f"●  {status}    {stamp(frame['wall_ms'])}")
-        if table.frozen:
+        if self.last_sample is None:
+            status = "等待采样，显示上次读数"
+        self.status.set_text(self.stream_error or f"●  {status}    {stamp(frame['wall_ms'])}")
+        if table.frozen or self.stream_error:
             self.status.add_css_class("warning")
         else:
             self.status.remove_css_class("warning")
@@ -589,6 +650,15 @@ class Monitor(Gtk.Application):
         self.render(reveal=True)
 
     def refresh(self, *_):
+        if self.restarting or self.transferring:
+            return
+        if self.stream_error:
+            self.restarting = True
+            if self.feed and not self.feed.closed:
+                self.feed.close(then=self.reopen_feed)
+            else:
+                self.reopen_feed(not self.feed or self.feed.child.poll() is not None)
+            return
         if self.feed:
             self.table.request_step()
             self.feed.send("sample")
@@ -603,7 +673,8 @@ class Monitor(Gtk.Application):
         self.lock.set_sensitive(visible)
         self.pin.set_sensitive(visible)
         if not self.emergency:
-            self.inspect.set_sensitive(visible and not p.get("exited") and not self.table.frozen)
+            self.inspect.set_sensitive(visible and not p.get("exited") and not self.table.frozen
+                                       and self.samples_current())
         self.controls.update()
         self.lock.set_label("解除锁定" if self.table.locked else "锁定位置")
         self.pin.set_label("取消关注" if self.table.selected in self.table.pins else "固定关注")

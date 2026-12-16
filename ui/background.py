@@ -13,6 +13,7 @@ STATUS = {
     "foreground": "仅在窗口打开时记录",
     "armed": "已允许本次关窗后记录",
     "background": "后台记录中",
+    "delayed": "后台采样已过期，重新打开窗口可恢复",
 }
 
 
@@ -39,7 +40,7 @@ def remote(stop=False, *, sampling=False):
             return 0
         (_, _, states), = call("Describe", GLib.Variant("(s)", (ACTION,)))
         state, count = states[0]
-        if stop and state in ("armed", "background"):
+        if stop and state in ("armed", "background", "delayed"):
             call("Activate", GLib.Variant("(sava{sv})", (ACTION, [], {})))
             print("已请求停止本次后台记录。登录设置保持不变。")
         else:

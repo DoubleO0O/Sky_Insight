@@ -62,7 +62,8 @@ class ProcessControls:
         app, table = self.monitor, self.monitor.table
         row = table.selection()
         eligible = (row is not None and not row.get("exited") and table.selected in table.order
-                    and app.current_page == "tasks" and row["state"] not in ("Z", "X", "x") and not table.frozen and app.feed
+                    and app.current_page == "tasks" and row["state"] not in ("Z", "X", "x") and not table.frozen
+                    and app.samples_current()
                     and not self.working and self.pending is None)
         self.menu.set_sensitive(bool(eligible))
 
@@ -72,7 +73,8 @@ class ProcessControls:
             return
         try:
             row = table.selection()
-            if app.current_page != "tasks" or table.frozen or row is None or table.selected not in table.live or not app.feed:
+            if (app.current_page != "tasks" or table.frozen or row is None
+                    or table.selected not in table.live or not app.samples_current()):
                 raise Refused("仅可在实时列表中操作当前进程")
             target = Target.from_row(table.frame, row)
             protected = (app.feed.child.pid,)
@@ -102,18 +104,18 @@ class ProcessControls:
         dialog.set_default_button(0)
         dialog.set_cancel_button(0)
         self.cancel = Gio.Cancellable()
-        dialog.choose(app.window, self.cancel, self.decide)
+        dialog.choose(app.window, self.cancel, self.decide, self.pending)
 
-    def decide(self, dialog, result):
-        pending, self.pending = self.pending, None
-        self.cancel = None
-        if pending is None:
+    def decide(self, dialog, result, pending):
+        # A cancellation callback can arrive after a new dialog was opened.
+        if self.pending is not pending:
             return
+        self.pending = self.cancel = None
         try:
             choice = dialog.choose_finish(result)
         except GLib.Error:
             choice = 0
-        if choice != 1 or self.monitor.window is None:
+        if choice != 1 or self.monitor.window is None or not self.monitor.samples_current():
             pending.close()
             self.update()
             return
@@ -142,3 +144,4 @@ class ProcessControls:
             self.pending = None
         if self.cancel:
             self.cancel.cancel()
+            self.cancel = None

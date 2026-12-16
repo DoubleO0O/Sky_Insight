@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Thread
 
 from background import ACTION, APP
-from feed import Feed
+from feed import Feed, fresh
 from gi.repository import Gio, GLib
 from health import SamplingStatus
 from history import Timeline
@@ -24,6 +24,8 @@ class Resident(Gio.Application):
         self.transfer = None
         self.notified = False
         self.closing = False
+        self.last_sample = None
+        self.sampling_timer = None
         stop = Gio.SimpleAction.new_stateful(ACTION, None, GLib.Variant("(su)", ("background", len(session.line.points))))
         self.status = stop
         stop.connect("activate", lambda *_: self.stop())
@@ -48,6 +50,8 @@ class Resident(Gio.Application):
         try:
             self.feed = Feed(self.sample)
             self.feed.send(f"interval {self.session.line.expected_ms}")
+            self.last_sample = self.feed.started_ms
+            self.sampling_timer = GLib.timeout_add(1000, self.watch_feed)
         except OSError:
             self.stop()
             return
@@ -73,10 +77,22 @@ class Resident(Gio.Application):
             self.send_notification("background", note)
             self.notified = True
 
+    def watch_feed(self):
+        line = self.session.line
+        if not self.opening and not self.closing and not fresh(self.last_sample, line.expected_ms):
+            self.sampling.invalidate()
+            line.next_gap = "后台采样中断"
+            self.status.set_state(GLib.Variant("(su)", ("delayed", len(line.points))))
+        return GLib.SOURCE_CONTINUE
+
     def sample(self, frame):
         if "error" in frame:
             self.stop()
         elif not self.opening and not self.closing:
+            self.last_sample = frame["elapsed_ms"]
+            if not fresh(self.last_sample, self.session.line.expected_ms):
+                self.watch_feed()
+                return
             frame["hardware"] = {"gpu_state": "后台未探测"}
             self.session.line.append(frame, self.session.pins)
             self.sampling.update(frame, self.session.line, self.feed)
@@ -112,6 +128,9 @@ class Resident(Gio.Application):
             self.withdraw_notification("background")
         if hasattr(self, "watch"):
             Gio.bus_unwatch_name(self.watch)
+        if self.sampling_timer:
+            GLib.source_remove(self.sampling_timer)
+            self.sampling_timer = None
         if self.feed:
             self.feed.close()
             self.feed = None

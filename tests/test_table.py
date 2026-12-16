@@ -64,6 +64,14 @@ class TableTests(unittest.TestCase):
         self.t.accept(frame(2, proc(20, 8), boot="other"))
         self.assertEqual((self.t.pins, self.t.locked, self.t.selected), (set(), None, None))
 
+    def test_manual_recovery_while_frozen_shows_one_new_baseline(self):
+        self.t.accept(frame(345, proc(20, 85)))
+        self.t.freeze(True)
+        self.t.request_step(restarting=True)
+        self.assertTrue(self.t.accept(frame(1, proc(20, None))))
+        self.assertFalse(self.t.accept(frame(2, proc(20, 2))))
+        self.assertIsNone(self.t.selection()["cpu"])
+
     def test_lock_retains_row_without_pausing_other_rows(self):
         self.t.toggle_lock()
         self.t.accept(frame(2, proc(10, 40), proc(20, 1), proc(30, 80)))

@@ -364,13 +364,13 @@ class Dashboard:
             self.save_button.set_sensitive(True)
             self.message.set_text(message)
 
-    def refresh(self):
+    def refresh(self, *, force=False):
         if self.app.current_page == "dashboard":
             self.board.resize(self.widget.get_width() - 24)
             self.mark()
-            self.board.update()
+            self.board.update(force=force)
         for screen in self.windows:
-            screen.board.update()
+            screen.board.update(force=force)
 
     def close_windows(self, *_):
         for screen in tuple(self.windows):
