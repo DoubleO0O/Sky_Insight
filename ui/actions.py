@@ -65,11 +65,20 @@ def exited(fd, wait_ms=0):
     return bool(poll.poll(wait_ms))
 
 
+def confirmation_time():
+    # A suspended laptop must not give an old confirmation a new lease on wake.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def check_deadline(created):
+    if not 0 <= confirmation_time() - created <= 30:
+        raise Refused("确认已过期，请重新选择")
+
+
 def verify_instance(target, fd, created):
     if fd is None or exited(fd):
         raise Refused("进程已退出或操作已取消")
-    if not 0 <= time.monotonic() - created <= 30:
-        raise Refused("确认已过期，请重新选择")
+    check_deadline(created)
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     start, uid, name, state, _ = read_identity(target.pid)
     if (boot, start, uid, name) != (target.boot, target.start, target.uid, target.name):
@@ -86,7 +95,7 @@ class Pinned:
     def __init__(self, target, protected=()):
         self.fd = None
         self.target = target
-        self.created = time.monotonic()
+        self.created = confirmation_time()
         if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
             raise Refused("系统缺少安全的进程句柄，已禁用操作")
         if target.pid <= 1 or target.pid in protected or target.pid in (os.getpid(), os.getppid()):
@@ -129,6 +138,7 @@ class PendingAction(Pinned):
     def confirm(self):
         try:
             self.check()
+            check_deadline(self.created)
             signal.pidfd_send_signal(self.fd, ACTIONS[self.action][1])
             return self.observe()
         finally:

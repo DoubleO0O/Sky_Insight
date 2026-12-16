@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-from actions import PendingAction, Target, Refused, read_identity
+from actions import PendingAction, Target, Refused, read_identity, verify_instance
 
 
 class ActionTests(unittest.TestCase):
@@ -30,6 +30,19 @@ class ActionTests(unittest.TestCase):
     def test_unrecognized_action_is_rejected(self):
         with self.assertRaises(Refused):
             PendingAction(Target("b", 90000, 0, os.getuid(), "probe"), "arbitrary")
+
+    def test_resume_cannot_revive_a_confirmation_that_expired_while_asleep(self):
+        target = Target("session", 9023, 110, 1000, "fixture")
+        with (patch("actions.exited", return_value=False),
+              patch("time.monotonic", return_value=7),
+              patch("time.clock_gettime", return_value=90),
+              patch("actions.read_identity", return_value=(110, 1000, "fixture", "S", 1)),
+              patch("pathlib.Path.read_text", return_value="session"),
+              patch("os.geteuid", return_value=1000),
+              patch("signal.pidfd_send_signal") as signal,
+              self.assertRaisesRegex(Refused, "已过期")):
+            verify_instance(target, 42, 5)
+        signal.assert_not_called()
 
     def test_read_identity_self(self):
         start, uid, name, _, parent = read_identity(os.getpid())

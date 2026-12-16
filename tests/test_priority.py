@@ -43,10 +43,16 @@ class PriorityTests(unittest.TestCase):
 
     def test_stale_confirmation_cannot_change_priority(self):
         with (patch("os.getpgrp", return_value=self.target.pid),
-              patch("time.monotonic", return_value=61),
+              patch("time.monotonic", return_value=2),
+              patch("time.clock_gettime", return_value=61),
+              patch("priority.verify_request") as verify,
+              patch("priority.exited", return_value=False),
+              patch("priority.verify_instance"),
+              patch("os.getpriority", return_value=5),
               patch("os.setpriority") as change,
               self.assertRaises(Refused)):
             apply_nice(self.target, 0, 5, -1, 1)
+        verify.assert_not_called()
         change.assert_not_called()
 
     def test_priority_changed_by_another_process(self):

@@ -12,7 +12,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from actions import (
     Pinned,
     Refused,
     Target,
+    check_deadline,
     exited,
     own_ancestors,
     reason,
@@ -66,13 +66,15 @@ def verify_request(target, old, value, fd, created):
 
 
 def apply_nice(target, old, value, fd, created):
-    if os.getpgrp() != target.pid or not 0 <= time.monotonic() - created <= 30:
-        raise Refused("未锁定进程编号或确认已过期")
+    if os.getpgrp() != target.pid:
+        raise Refused("未锁定进程编号")
+    check_deadline(created)
     verify_request(target, old, value, fd, created)
     if exited(fd) or os.getpgrp() != target.pid:
         raise Refused("目标已退出，未调整优先级")
     # The caller is itself the PGID holder. Even if the selected task is
     # reaped at this instant, nobody can recycle that PID during this call.
+    check_deadline(created)
     os.setpriority(os.PRIO_PROCESS, target.pid, value)
     try:
         actual = os.getpriority(os.PRIO_PROCESS, target.pid)
