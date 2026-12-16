@@ -9,6 +9,7 @@
 | 组件 | 参考包版本 | 上游许可证 | 用途 |
 | --- | --- | --- | --- |
 | Python | 3.14.10-1 | PSF-2.0 | 界面、交互状态 |
+| SQLite | 由 Python 标准库 sqlite3 调用 | 公共领域 | 可选的单用户本地长期记录 |
 | GTK4 | 4.24.2-1 | LGPL-2.1-or-later | 原生窗口、控件、输入和无障碍 |
 | python-gobject | 3.58.2-1 | LGPL-2.1-or-later | GTK 与 GIO 类型绑定 |
 | python-cairo | 1.29.2-1 | LGPL-2.1 或 MPL | 趋势图 |

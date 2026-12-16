@@ -94,6 +94,10 @@ class Monitor(Gtk.Application):
         head.set_title_widget(label(""))
         self.status = label("正在读取系统数据…", "live", ellipsize=Pango.EllipsizeMode.END)
         head.pack_start(self.status)
+        if not self.emergency:
+            self.record_indicator = button("长期记录", lambda _: self.open_page("record"))
+            self.record_indicator.set_visible(False)
+            head.pack_start(self.record_indicator)
         head.pack_end(button("切换深浅色", self.theme, icon="weather-clear-night-symbolic"))
         head.pack_end(self.options())
         self.window.set_titlebar(head)
@@ -207,11 +211,13 @@ class Monitor(Gtk.Application):
         from history import METRICS, Timeline
         from management import Management
         from overview import Overview
+        from record_view import RecordView
         from timeline_view import TimelineView
         self.history_metrics = METRICS
         self.timeline = Timeline()
         self.overview = Overview(self)
         self.history_page = TimelineView(self)
+        self.record = RecordView(self)
         self.devices = DeviceView(self)
         self.management = Management(self)
         self.stack = Gtk.Stack(vexpand=True, hexpand=True, hhomogeneous=False, vhomogeneous=False)
@@ -227,6 +233,7 @@ class Monitor(Gtk.Application):
         self.add_page("history", "历史回溯", "document-open-recent-symbolic", self.history_page.widget)
         self.add_page("devices", "硬件与网络", "computer-symbolic", self.devices.widget)
         self.add_page("management", "服务与启动", "system-run-symbolic", self.management.widget)
+        self.add_page("record", "采样与记录", "document-save-symbolic", self.record.widget)
         self.nav.append(box(vexpand=True))
         self.nav_time = label("本地采样", "caption", align=.5)
         self.nav.append(self.nav_time)
@@ -297,6 +304,8 @@ class Monitor(Gtk.Application):
             self.devices.show()
         elif name == "management":
             self.management.show()
+        elif name == "record":
+            self.record.refresh()
         if hasattr(self, "controls"):
             self.controls.update()
 
@@ -312,6 +321,7 @@ class Monitor(Gtk.Application):
             "<Control>3": lambda: self.open_page("history"),
             "<Control>4": lambda: self.open_page("devices"),
             "<Control>5": lambda: self.open_page("management"),
+            "<Control>6": lambda: self.open_page("record"),
             "<Control>i": self.inspect_selected,
             "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
@@ -331,6 +341,7 @@ class Monitor(Gtk.Application):
     def on_close(self, *args):
         if not self.emergency:
             self.management.close()
+            self.record.close()
         self.controls.close()
         for opened in (self.inspector, self.owners, self.report_window):
             if opened:
@@ -373,18 +384,22 @@ class Monitor(Gtk.Application):
         if self.probe:
             frame["hardware"] = self.probe.snapshot()
         if self.timeline is not None:
-            self.timeline.append(frame, self.table.pins)
+            point = self.timeline.append(frame, self.table.pins)
+            self.record.receive(point)
         painted = self.table.accept(frame)
         if self.current_page == "tasks":
             if painted:
                 self.render()
         else:
-            self.status.set_text(f"●  实时监控    {stamp(frame['wall_ms'])}")
+            if self.current_page == "history" and self.history_page.archive is not None:
+                self.status.set_text("长期记录    ·    只读")
+            else:
+                self.status.set_text(f"●  实时监控    {stamp(frame['wall_ms'])}")
             self.status.remove_css_class("warning")
             self.resize_navigation()
             if self.current_page == "overview":
                 self.overview.show()
-            elif self.current_page == "history":
+            elif self.current_page == "history" and self.history_page.archive is None:
                 self.history_page.show()
             elif self.current_page == "devices":
                 self.devices.show()

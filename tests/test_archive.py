@@ -1,0 +1,165 @@
+import dataclasses
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+from archive import Archive, ArchiveError, Full, Policy, decode, encode, open_file
+from history import digest
+from test_history import sample
+
+
+def point(seq):
+    return digest(sample(seq), set())
+
+
+class ArchiveTests(unittest.TestCase):
+    def storage(self, **changes):
+        policy = Policy(**{"span": 90, "period": 1, "limit": 1024 * 1024, **changes})
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(db.close)
+        return Archive(db, policy, create=True)
+
+    def test_round_trip_preserves_identity_peak_missing_values_and_time(self):
+        value = point(17)
+        self.assertEqual(decode(encode(value)), value)
+        a = self.storage()
+        for n in range(6):
+            a.append(point(n))
+        self.assertEqual(a.page().points, tuple(point(i) for i in range(6)))
+
+    def test_default_limit_refuses_the_next_write_without_overwriting(self):
+        a = self.storage(span=3)
+        for n in range(3):
+            a.append(point(n))
+        with self.assertRaises(Full):
+            a.append(point(3))
+        self.assertEqual([p.seq for p in a.page().points], [0, 1, 2])
+
+    def test_opt_in_wrap_discards_only_the_expired_part(self):
+        a = self.storage(span=3, circular=True)
+        for n in range(5):
+            a.append(point(n))
+        self.assertEqual([p.seq for p in a.page().points], [2, 3, 4])
+
+    def test_failed_write_rolls_back_expiration(self):
+        a = self.storage(span=1, circular=True)
+        a.append(point(1))
+        a.db.execute(
+            "CREATE TRIGGER fail BEFORE INSERT ON samples BEGIN SELECT RAISE(ABORT, 'no'); END"
+        )
+        with self.assertRaises(sqlite3.DatabaseError):
+            a.append(point(2))
+        self.assertEqual(a.page().points, (point(1),))
+
+    def test_clear_requires_unchanged_database_identity_and_latest_id(self):
+        a = self.storage()
+        a.append(point(1))
+        stamp = a.page().proof
+        a.append(point(2))
+        with self.assertRaises(ArchiveError):
+            a.clear(stamp)
+        a.clear(a.page().proof)
+        self.assertFalse(a.page().points)
+        a.append(point(5))
+        with self.assertRaises(ArchiveError):
+            a.clear(stamp)
+
+    def test_paged_read_is_bounded_and_has_no_gaps_or_duplicates(self):
+        a = self.storage()
+        for n in range(13):
+            a.append(point(n))
+        last = a.page(count=5)
+        mid = a.page(before=last.first, count=5)
+        first = a.page(before=mid.first, count=5)
+        self.assertEqual(
+            [p.seq for p in first.points + mid.points + last.points], list(range(13))
+        )
+        self.assertEqual(a.page(after=first.last, count=5).points, mid.points)
+
+    def test_unknown_version_unrelated_database_and_corruption_are_preserved(self):
+        a = self.storage()
+        a.append(point(1))
+        a.db.execute("PRAGMA user_version=65535")
+        with self.assertRaises(ArchiveError):
+            Archive(a.db, a.policy)
+        self.assertEqual(a.db.execute("PRAGMA user_version").fetchone()[0], 65535)
+        a.db.execute("UPDATE samples SET data=x'00'")
+        with self.assertRaises(ArchiveError):
+            a.page()
+        self.assertEqual(a.db.execute("SELECT data FROM samples").fetchone(), (b"\0",))
+        with closing(sqlite3.connect(":memory:")) as other:
+            other.execute("CREATE TABLE notes(title)")
+            with self.assertRaises(ArchiveError):
+                Archive(other, a.policy)
+            self.assertEqual(other.execute("SELECT * FROM notes").fetchall(), [])
+
+    def test_loaded_data_cannot_introduce_markup_control_characters_or_nonfinite_numbers(
+        self,
+    ):
+        value = point(4)
+        for attr, invalid in (
+            ("cpu", float("inf")),
+            ("wall_ms", -1),
+            ("boot", "bad\nname"),
+            ("tasks", ("bad",)),
+            ("sources", ("bad",)),
+        ):
+            with self.subTest(attr=attr), self.assertRaises((ValueError, ArchiveError)):
+                decode(encode(dataclasses.replace(value, **{attr: invalid})))
+
+    def test_budget_bounds_file_size_and_handles_an_oversized_point(self):
+        a = self.storage(span=3600, limit=65536)
+        with self.assertRaises(Full):
+            for n in range(1000):
+                a.append(point(n))
+        self.assertLessEqual(a.stats()["bytes"], 65536)
+        self.assertGreater(len(a.page().points), 0)
+        a = self.storage(span=3600, limit=65536, circular=True)
+        for n in range(500):
+            a.append(point(n))
+        self.assertEqual(a.page().points[-1].seq, 499)
+        self.assertLessEqual(a.stats()["bytes"], 65536)
+
+    def test_open_does_not_create_anything_for_a_read_or_follow_a_link(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.assertRaises(ArchiveError):
+                open_file(root, Policy(), create=False)
+            self.assertEqual(list(root.iterdir()), [])
+            elsewhere = root / "elsewhere"
+            elsewhere.mkdir()
+            (root / "sky-insight-history").symlink_to(
+                elsewhere, target_is_directory=True
+            )
+            with self.assertRaises(ArchiveError):
+                open_file(root, Policy(), create=True)
+            self.assertEqual(list(elsewhere.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "linux", "private Linux filesystem")
+    def test_permissions_low_space_and_reopen_on_posix_storage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            if root.stat().st_mode & 0o077:
+                with self.assertRaises(ArchiveError):
+                    open_file(root, Policy(), create=True)
+                return
+            archive = open_file(root, Policy(), create=True)
+            archive.append(point(5))
+            self.assertEqual(archive.path.stat().st_mode & 0o777, 0o600)
+            with patch("archive.shutil.disk_usage") as space:
+                space.return_value.free = 0
+                with self.assertRaises(Full):
+                    archive.append(point(6))
+            archive.close()
+            reopened = open_file(root, Policy(), create=False)
+            self.assertEqual(reopened.page().points, (point(5),))
+            reopened.close()
+            os.chmod(archive.path, 0o644)
+            with self.assertRaises(ArchiveError):
+                open_file(root, Policy(), create=False)

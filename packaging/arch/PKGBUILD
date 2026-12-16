@@ -7,7 +7,7 @@ options=('!debug')
 pkgdesc='Native system and process monitor for Linux desktops'
 arch=('x86_64')
 url='https://github.com/DoubleO0O/Sky_Insight'
-depends=('glibc' 'gcc-libs' 'gtk4>=4.12' 'python' 'python-gobject' 'python-cairo')
+depends=('glibc' 'gcc-libs' 'gtk4>=4.12' 'python>=3.11' 'python-gobject' 'python-cairo' 'sqlite')
 makedepends=('rust')
 optdepends=('noto-fonts-cjk: Chinese glyphs'
             'systemd: System and user service management'

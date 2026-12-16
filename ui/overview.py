@@ -78,6 +78,7 @@ class Overview:
         self.app.sort.set_selected(0 if field == "cpu" else 1)
 
     def open_history(self, grid, child):
+        self.app.history_page.use_archive(None)
         self.app.history_page.picker.set_selected(tuple(self.app.history_metrics).index(self.order[child.get_index()]))
         self.app.open_page("history")
 

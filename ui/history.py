@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from heapq import nlargest
 from hashlib import blake2s
 from math import ceil
+from sys import getsizeof
 
 from groups import application_key, display_name, task_name
 from model import identity, percent, size
@@ -180,6 +181,21 @@ class Timeline:
             raise ValueError("unsupported retention")
         self.minutes = value
         self._trim()
+
+    @property
+    def estimated_bytes(self):
+        overhead = getsizeof(self.points) + getsizeof(self._weights)
+        if not self.points:
+            return overhead
+        # Sample the current shape, counting scalar referents separately.
+        # Shared names and boot IDs can make this a conservative estimate.
+        current = self.points[-1]
+        fixed = getsizeof(current) + sum(getsizeof(getattr(current, field))
+                                        for field in Point.__slots__ if field != "tasks")
+        sample = current.tasks[:8]
+        tasks = sum(getsizeof(task) + sum(getsizeof(getattr(task, k)) for k in Consumer.__slots__)
+                    for task in sample)
+        return overhead + fixed * len(self.points) + self._items * (tasks // max(1, len(sample)))
 
     def _discard(self):
         point = self.points.popleft()
