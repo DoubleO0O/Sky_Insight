@@ -17,13 +17,13 @@ def executable():
 
 
 class Feed:
-    def __init__(self, callback):
+    def __init__(self, callback, emergency=False):
         self.callback = callback
         self.pending = None
         self.dropped = 0
         self.lock = Lock()
         self.closed = False
-        self.child = subprocess.Popen([executable(), "--stream"], stdin=subprocess.PIPE,
+        self.child = subprocess.Popen([executable(), "--emergency-stream" if emergency else "--stream"], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                       bufsize=65536, close_fds=True)
         Thread(target=self.read, name="sky-snapshots", daemon=True).start()

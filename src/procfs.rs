@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 use std::io;
 
+use crate::counters::{TaskIo, TaskRates};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,9 @@ pub struct Process {
     pub virtual_bytes: u64,
     pub rss: Option<u64>,
     pub cpu: Option<f64>,
+    pub io: Option<TaskIo>,
+    pub io_rates: Option<TaskRates>,
+    pub io_error: Option<&'static str>,
 }
 
 impl Process {
@@ -143,6 +147,9 @@ impl Process {
             ticks: user.checked_add(kernel)?,
             uid: None,
             cpu: None,
+            io: None,
+            io_rates: None,
+            io_error: None,
         })
     }
 

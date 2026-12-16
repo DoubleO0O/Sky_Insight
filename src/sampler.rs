@@ -7,6 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::counters::{System, TaskIo};
 use crate::procfs::{Cpu, CpuUsage, Memory, Process, system_scale};
 
 #[derive(Serialize, Debug)]
@@ -22,6 +23,7 @@ pub struct Frame {
     pub cpu: Option<CpuUsage>,
     pub cores: BTreeMap<String, Option<CpuUsage>>,
     pub memory: Option<Memory>,
+    pub system: Option<System>,
     pub processes: Vec<Process>,
     pub unreadable: usize,
     pub dropped: u64,
@@ -36,6 +38,7 @@ pub struct Sampler {
     cpus: BTreeMap<String, Cpu>,
     hz: u64,
     page_size: u64,
+    system: Option<System>,
 }
 
 fn read_cpus() -> io::Result<BTreeMap<String, Cpu>> {
@@ -61,7 +64,7 @@ fn same_topology(now: &BTreeMap<String, Cpu>, prev: &BTreeMap<String, Cpu>) -> b
     now.keys().eq(prev.keys())
 }
 
-pub fn read_process(root: &Path, page_size: u64) -> io::Result<Process> {
+pub fn read_process(root: &Path, page_size: u64, with_io: bool) -> io::Result<Process> {
     // Read through the open proc directory so a recycled PID cannot supply a
     // new task's metadata between reads. Directory ownership is a display hint.
     use std::os::fd::AsRawFd;
@@ -70,6 +73,13 @@ pub fn read_process(root: &Path, page_size: u64) -> io::Result<Process> {
     let mut entry = Process::parse(&String::from_utf8_lossy(&bytes), page_size)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process record"))?;
     entry.uid = dir.metadata().ok().map(|m| m.uid());
+    if with_io {
+        let path = format!("/proc/self/fd/{}/io", dir.as_raw_fd());
+        match TaskIo::read_at(Path::new(&path)) {
+            Ok(data) => entry.io = Some(data),
+            Err(reason) => entry.io_error = Some(reason),
+        }
+    }
     Ok(entry)
 }
 
@@ -91,7 +101,13 @@ impl Sampler {
             sequence: 0,
             previous: HashMap::new(),
             cpus: BTreeMap::new(),
+            system: Some(System::default()),
         })
+    }
+
+    pub fn lean(mut self) -> Self {
+        self.system = None;
+        self
     }
 
     pub fn sample(&mut self) -> io::Result<Frame> {
@@ -114,6 +130,11 @@ impl Sampler {
         let memory = fs::read_to_string("/proc/meminfo")
             .ok()
             .and_then(|s| Memory::parse(&s));
+        let system = self
+            .system
+            .as_ref()
+            .map(|old| System::sample(old, window, self.page_size));
+        self.system.clone_from(&system);
         let mut unreadable = 0;
         let mut processes = Vec::with_capacity(self.previous.len());
         for item in fs::read_dir("/proc")? {
@@ -124,10 +145,15 @@ impl Sampler {
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
                 continue;
             };
-            match read_process(&entry.path(), self.page_size) {
+            match read_process(&entry.path(), self.page_size, self.system.is_some()) {
                 Ok(mut p) if p.pid == pid => {
                     if let (Some(old), Some(dt)) = (self.previous.get(&pid), window) {
                         p.cpu = p.rate(old, dt.as_secs_f64(), self.hz);
+                        if p.start == old.start
+                            && let (Some(current), Some(before)) = (p.io, old.io)
+                        {
+                            p.io_rates = Some(current.since(before, dt.as_secs_f64()));
+                        }
                     }
                     processes.push(p);
                 }
@@ -153,6 +179,7 @@ impl Sampler {
             cpu,
             cores,
             memory,
+            system,
             processes,
             unreadable,
             dropped: 0,
@@ -169,6 +196,18 @@ mod tests {
         let first = BTreeMap::from([("cpu0".to_string(), Cpu([2; 8]))]);
         let second = BTreeMap::from([("cpu1".to_string(), Cpu([4; 8]))]);
         assert!(!same_topology(&first, &second));
+    }
+
+    #[test]
+    fn emergency_avoids_device_and_io_reads() {
+        let snapshot = Sampler::new().unwrap().lean().sample().unwrap();
+        assert!(snapshot.system.is_none());
+        assert!(
+            snapshot
+                .processes
+                .iter()
+                .all(|p| p.io.is_none() && p.io_error.is_none())
+        );
     }
 
     #[test]

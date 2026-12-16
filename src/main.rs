@@ -1,4 +1,5 @@
 //! A private, read-only NDJSON stream. No listening socket, privilege or daemon.
+mod counters;
 mod procfs;
 mod sampler;
 
@@ -119,8 +120,9 @@ fn main() -> io::Result<()> {
             println!();
         }
         Some("--stream") => stream(Sampler::new()?)?,
+        Some("--emergency-stream") => stream(Sampler::new()?.lean())?,
         Some("--version") => println!("sky-insight-engine {}", env!("CARGO_PKG_VERSION")),
-        _ => println!("sky-insight-engine --once | --stream | --version"),
+        _ => println!("sky-insight-engine --once | --stream | --emergency-stream | --version"),
     }
     Ok(())
 }
