@@ -1,6 +1,6 @@
 """Human-readable metrics derived from the current system and hardware samples."""
 
-from model import percent, size, stamp
+from model import cpu_caption, cpu_warning, percent, size, stamp
 
 LAYERS = {"device": "整盘", "partition": "分区", "mapped": "映射", "virtual": "虚拟", "unknown": "未知"}
 POWER_STATES = {"Charging": "充电", "Discharging": "放电", "Not charging": "未充电", "Full": "已充满"}
@@ -22,6 +22,15 @@ def processor(frame, binary):
     system = frame.get("system") or {}
     load = system.get("load")
     mem = frame.get("memory") or {}
+    cpu = frame.get("cpu") or {}
+    total = cpu.get("elapsed_ticks")
+    expected = cpu.get("expected_ticks")
+    timing = "—"
+    note = cpu_caption(frame) if cpu.get("busy") is None else "实际 / 预计，单位为 ticks"
+    if total is not None and expected is not None:
+        timing = f"{total} / {expected:.1f}"
+        if cpu.get("busy") is None:
+            note = cpu_warning(total, expected)
 
     def memory(key):
         return size(mem.get(key), binary)
@@ -29,9 +38,10 @@ def processor(frame, binary):
     yield (
         "处理器",
         [
-            ("整机忙碌", percent((frame.get("cpu") or {}).get("busy")), "不计空闲和 I/O 等待时间"),
+            ("整机忙碌", percent(cpu.get("busy")), "不计空闲和 I/O 等待时间"),
+            ("CPU 计时", timing, note),
             ("平均负载", "  /  ".join(f"{v:.2f}" for v in load) if load else "—", "过去 1、5、15 分钟"),
-            ("I/O 等待", percent((frame.get("cpu") or {}).get("iowait")), "统计口径为内核记账时间占比"),
+            ("I/O 等待", percent(cpu.get("iowait")), "内核估计值，计数回退时跳过本次读数"),
         ],
     )
     yield (

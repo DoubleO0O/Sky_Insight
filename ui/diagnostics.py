@@ -106,6 +106,7 @@ def context(p):
 
 def missing(p):
     fields = (
+        (p.cpu_warning or "整机 CPU", p.cpu),
         ("CPU PSI", p.cpu_psi),
         ("内存 PSI", p.mem_psi),
         ("I/O PSI", p.io_psi),

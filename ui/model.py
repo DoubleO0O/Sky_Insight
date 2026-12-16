@@ -25,6 +25,23 @@ def percent(value):
     return "—" if value is None or not math.isfinite(value) else f"{value:.1f}%"
 
 
+def cpu_warning(observed, expected):
+    if observed is None or expected is None:
+        return ""
+    return f"CPU 计时异常，实测 {observed}，预计 {expected:.1f} ticks"
+
+
+def cpu_caption(frame):
+    cpu = frame.get("cpu") or {}
+    if cpu.get("busy") is None:
+        if cpu.get("expected_ticks") is not None:
+            return "CPU 计时异常，本次读数已略过"
+        if frame.get("suspended_ms"):
+            return "休眠后重新建立基线"
+        return "等待下一次有效采样" if frame.get("window_ms") is not None else "正在建立基线"
+    return f"{len(frame['cores'])} 逻辑 CPU  ·  I/O 等待 {percent(cpu.get('iowait'))}"
+
+
 def size(value, binary=True):
     if value is None:
         return "—"

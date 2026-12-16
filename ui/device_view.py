@@ -9,7 +9,7 @@ from widgets import box, label
 TABS = ("处理器与内存", "图形处理器", "磁盘", "网络", "传感器与电池")
 POLICIES = ("节能", "均衡", "完整监控", "关闭 GPU")
 HELP = (
-    "使用 /proc/stat 的区间增量。频率优先使用 cpufreq，缺失时逐核读取 /proc/cpuinfo。",
+    "对照 /proc/stat 的时间增量与单调时钟。计时差超过预计值的 10% 且超过 8 ticks 时，略过该窗口的利用率。",
     "总览显示可读取的最高设备占用。完整监控会调用厂商工具并读取同用户 DRM 客户端，可能唤醒独显并缩短续航。",
     "只将整盘计入总览。分区和映射可能重复记账，未完成的 I/O 与缓存写入也会造成差异。",
     "虚拟设备可能重复记录同一流量。总览仅合计设备接口。共享连接无法可靠分摊给单个进程。",
@@ -155,8 +155,10 @@ class DeviceView:
                 self.cores.append(tile)
                 self.cpu_cells[name] = status, bar, frequency
         for name, (status, bar, frequency) in self.cpu_cells.items():
-            value = (cores[name] or {}).get("busy")
-            status.set_text(percent(value))
+            usage = cores[name] or {}
+            value = usage.get("busy")
+            anomaly = value is None and usage.get("expected_ticks") is not None
+            status.set_text("计时异常" if anomaly else percent(value))
             bar.set_fraction(max(0, min(1, (value or 0) / 100)))
             bar.set_visible(value is not None)
             freq = hw.get("frequencies", {}).get(name)

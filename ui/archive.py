@@ -15,8 +15,10 @@ from pathlib import Path
 from history import Consumer, Point
 
 APPLICATION = 0x53494E53
-VERSION = 2
+VERSION = 3
 V1_FIELDS = Point.__slots__.index("sources") + 1
+V2_FIELDS = Point.__slots__.index("sensor_ms") + 1
+RECORD_FIELDS = {1: V1_FIELDS, 2: V2_FIELDS, VERSION: len(Point.__slots__)}
 MAX_RECORD = 256 * 1024
 MAX_PAGE_BYTES = 6 * 1024 * 1024
 RESERVE = 32 * 1024 * 1024
@@ -66,7 +68,7 @@ def encode(point, *, version=VERSION):
     # process arguments, paths, descriptors and socket peers are never stored.
     values = astuple(point)
     return json.dumps(
-        values[:V1_FIELDS] if version == 1 else values,
+        values[:RECORD_FIELDS[version]],
         ensure_ascii=False, allow_nan=False, separators=(",", ":")
     ).encode()
 
@@ -92,7 +94,7 @@ def decode(data):
         values = json.loads(data)
         if (
             not isinstance(values, list)
-            or len(values) not in (V1_FIELDS, len(Point.__slots__))
+            or len(values) not in RECORD_FIELDS.values()
             or not isinstance(values[V1_FIELDS - 2], list)
             or len(values[V1_FIELDS - 2]) > 1024
             or not isinstance(values[V1_FIELDS - 1], list)
@@ -123,6 +125,10 @@ def decode(data):
             or not all(_metric(v) for v in base[6:-2])
             or not _metric(point.swap_in)
             or not _metric(point.cpu_mhz)
+            or (point.cpu_ticks is None) != (point.cpu_expected is None)
+            or (point.cpu_ticks is not None and (
+                not _uint(point.cpu_ticks) or not _metric(point.cpu_expected) or point.cpu_expected <= 0
+            ))
             or any(
                 v is not None and (type(v) not in (int, float) or not -273.15 <= v <= 250)
                 for v in (point.cpu_temp, point.gpu_temp)
@@ -222,7 +228,7 @@ class Archive:
         self.version = self.scalar("PRAGMA user_version")
         if (
             self.scalar("PRAGMA application_id") != APPLICATION
-            or self.version not in (1, VERSION)
+            or self.version not in RECORD_FIELDS
         ):
             raise ArchiveError("不是兼容的记录文件。未尝试升级或覆盖，请保留原件。")
         schema = dict(

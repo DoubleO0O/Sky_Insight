@@ -120,6 +120,10 @@ class Report:
         }
         if SENSOR_METRICS.intersection(self.metrics):
             row["sensor_ms"] = p.sensor_ms
+        if "cpu" in self.metrics and p.cpu_expected is not None:
+            row["cpu_ticks"] = {"observed": p.cpu_ticks, "expected": p.cpu_expected}
+            if p.cpu_warning:
+                row["cpu_status"] = "计时异常"
         if self.include_members:
             row["members"] = self.members(p)
             row["coverage"] = "仅已记录成员" if row["members"] else "未保留或已退出"
@@ -129,6 +133,8 @@ class Report:
         yield "天空洞察 · 监控摘要"
         yield f"时间范围（UTC）  {utc(self.points[0].wall_ms)} 至 {utc(self.points[-1].wall_ms)}"
         yield f"共 {len(self.points)} 个采样点，间断 {self.gaps} 处。缺测不作为零值参与计算。"
+        if "cpu" in self.metrics and (skipped := sum(bool(p.cpu_warning) for p in self.points)):
+            yield f"整机 CPU 计时异常 {skipped} 次，已从峰值中排除。进程计时单独计算。"
         yield "系统峰值"
         for field in self.metrics:
             title, unit = METRICS[field]
@@ -206,7 +212,8 @@ class Report:
                             field,
                             unit,
                             value,
-                            "有效" if value is not None else "缺测",
+                            point.cpu_warning if alias == "系统" and field == "cpu" and point.cpu_warning
+                            else "有效" if value is not None else "缺测",
                             row["gap"],
                             row.get("sensor_ms") if field in SENSOR_METRICS else None,
                         )

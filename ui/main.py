@@ -23,7 +23,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from controls import ProcessControls
 from feed import Feed, fresh
-from model import ProcessTable, SORTS, percent, size, stamp
+from model import ProcessTable, SORTS, cpu_caption, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
 
 HERE = Path(__file__).resolve().parent
@@ -566,7 +566,7 @@ class Monitor(Gtk.Application):
             self.status.remove_css_class("warning")
         cpu, mem = frame["cpu"], frame["memory"]
         self.cpu.update(percent(cpu and cpu["busy"]),
-                        f"{len(frame['cores'])} 个逻辑 CPU    I/O 等待 {percent(cpu and cpu['iowait'])}",
+                        cpu_caption(frame),
                         [p[0] for p in table.trace])
         self.memory.update(size(mem and mem["used"], table.binary),
                            f"共 {size(mem and mem['total'], table.binary)}    可用 {size(mem and mem['available'], table.binary)}",

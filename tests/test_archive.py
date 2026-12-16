@@ -19,6 +19,27 @@ def point(seq):
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_v2_keeps_its_payload_and_new_archives_retain_clock_evidence(self):
+        frame = sample(3)
+        frame["cpu"] = dict(busy=None, elapsed_ticks=274, expected_ticks=400)
+        original = digest(frame, set())
+        self.assertEqual(decode(encode(original)), original)
+        self.assertIn("计时异常", decode(encode(original)).cpu_warning)
+        old = self.storage()
+        old.db.execute("PRAGMA user_version=2")
+        v2 = Archive(old.db, old.policy)
+        v2.append(original)
+        stored = v2.page().points[0]
+        self.assertIsNone(stored.cpu)
+        self.assertFalse(stored.cpu_warning)
+        self.assertEqual(encode(stored, version=2), v2.scalar("SELECT data FROM samples"))
+        self.assertEqual(v2.scalar("PRAGMA user_version"), 2)
+
+    def test_invalid_or_partial_tick_pairs_are_not_accepted(self):
+        for ticks, expected in ((-1, 400), (1, 0), (None, 50), (1, None), (True, 7), (1, "40")):
+            with self.subTest(ticks=ticks, expected=expected), self.assertRaises(ArchiveError):
+                decode(encode(dataclasses.replace(point(1), cpu_ticks=ticks, cpu_expected=expected)))
+
     def storage(self, **changes):
         policy = Policy(**{"span": 90, "period": 1, "limit": 1024 * 1024, **changes})
         db = sqlite3.connect(":memory:", isolation_level=None)

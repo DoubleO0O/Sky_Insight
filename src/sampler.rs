@@ -87,6 +87,25 @@ fn same_topology(now: &BTreeMap<String, Cpu>, prev: &BTreeMap<String, Cpu>) -> b
     now.keys().eq(prev.keys())
 }
 
+fn cpu_usage(
+    key: &str,
+    current: &BTreeMap<String, Cpu>,
+    previous: &BTreeMap<String, Cpu>,
+    window: Option<Duration>,
+    hz: u64,
+) -> Option<CpuUsage> {
+    let count = if key == "cpu" {
+        if !same_topology(current, previous) {
+            return None;
+        }
+        current.len().checked_sub(1)?
+    } else {
+        1
+    };
+    let expected = window?.as_secs_f64() * hz as f64 * count as f64;
+    current.get(key)?.since(*previous.get(key)?, expected)
+}
+
 /// Keep only recognized systemd desktop application units. Never infer an
 /// application from a shared executable name or a whole user session.
 fn application_scope(cgroup: &str) -> Option<String> {
@@ -182,10 +201,8 @@ impl Sampler {
             self.cpus.clear();
         }
         let current = read_cpus()?;
-        let usage = |key: &str| current.get(key)?.since(*self.cpus.get(key)?);
-        let cpu = same_topology(&current, &self.cpus)
-            .then(|| usage("cpu"))
-            .flatten();
+        let usage = |key: &str| cpu_usage(key, &current, &self.cpus, window, self.hz);
+        let cpu = usage("cpu");
         let cores = current
             .keys()
             .filter(|s| *s != "cpu")
@@ -262,6 +279,26 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_cpu_ticks_do_not_look_like_a_measured_percentage() {
+        let mut previous = BTreeMap::new();
+        let mut current = BTreeMap::new();
+        for (key, ticks) in [("cpu", 140), ("cpu0", 100), ("cpu1", 40)] {
+            previous.insert(key.to_owned(), Cpu([0; 8]));
+            current.insert(key.to_owned(), Cpu([ticks, 0, 0, 0, 0, 0, 0, 0]));
+        }
+        let window = Some(Duration::from_secs(1));
+        let read = |key| cpu_usage(key, &current, &previous, window, 100).unwrap();
+        let total = read("cpu");
+        assert_eq!((total.elapsed_ticks, total.expected_ticks), (140, 200.0));
+        assert!(total.busy.is_none() && total.iowait.is_none());
+        assert_eq!(read("cpu0").busy, Some(100.0));
+        assert!(read("cpu1").busy.is_none());
+        assert!(cpu_usage("cpu", &current, &previous, None, 100).is_none());
+        previous.remove("cpu1");
+        assert!(cpu_usage("cpu", &current, &previous, window, 100).is_none());
+    }
 
     #[test]
     fn distinguish_suspend_from_a_long_active_interval() {

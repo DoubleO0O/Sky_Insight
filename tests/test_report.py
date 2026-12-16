@@ -26,6 +26,22 @@ def data():
 
 
 class ReportTests(unittest.TestCase):
+    def test_cpu_clock_warning_does_not_taint_task_percentages_or_other_metrics(self):
+        frame = sample(2, 82)
+        frame["cpu"] = dict(busy=None, iowait=None, elapsed_ticks=274, expected_ticks=400.0)
+        point = Timeline().append(frame)
+        doc = Report([point], ("cpu", "memory"), task=point.tasks[0].key(point.boot))
+        sample_row = json.loads(b"".join(doc.chunks("json")))["samples"][0]
+        self.assertEqual(sample_row["cpu_ticks"], {"observed": 274, "expected": 400.0})
+        self.assertEqual(sample_row["missing"], ["cpu"])
+        self.assertEqual(sample_row["members"][0]["values"]["cpu"], 82)
+        csv_data = b"".join(doc.chunks("csv")).decode("utf-8-sig")
+        rows = list(csv.DictReader(io.StringIO(csv_data)))
+        self.assertIn("计时异常", rows[0]["status"])
+        self.assertEqual([r["status"] for r in rows[1:]], ["有效"] * 3)
+        self.assertIn("计时异常", b"".join(doc.chunks("txt")).decode())
+        self.assertNotIn("cpu_ticks", Report([point], ("memory",)).sample(point))
+
     def test_sensor_peak_time_and_unit_are_independent_of_the_display_tick(self):
         p = data()[0]
         at = p.wall_ms - 4000

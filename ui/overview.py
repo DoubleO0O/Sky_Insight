@@ -4,7 +4,7 @@ from gi.repository import Gtk, Pango
 from devices import speed
 from groups import task_name
 from history import evidence
-from model import percent, size, stamp
+from model import cpu_caption, percent, size, stamp
 from widgets import Metric, box, button, label
 
 COLOURS = {
@@ -91,11 +91,10 @@ class Overview:
         point = timeline.points[-1]
         recent = list(timeline.points)[-60:]
         memory = frame.get("memory") or {}
-        cpu = frame.get("cpu") or {}
         system = frame.get("system") or {}
         load = system.get("load")
         readings = {
-            "cpu": (percent(point.cpu), f"{len(frame['cores'])} 逻辑 CPU  ·  I/O 等待 {percent(cpu.get('iowait'))}"),
+            "cpu": (percent(point.cpu), cpu_caption(frame)),
             "memory": (percent(point.memory), f"已用 {size(memory.get('used'), table.binary)} / {size(memory.get('total'), table.binary)}"),
             "disk_write": (speed(point.disk_write, table.binary), f"读取 {speed(point.disk_read, table.binary)}"),
             "net_down": (speed(point.net_down, table.binary, self.app.bits), f"发送 {speed(point.net_up, table.binary, self.app.bits)}"),

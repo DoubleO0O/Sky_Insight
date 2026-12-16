@@ -15,6 +15,23 @@ def sample(seq, cpu=3.0, start=1, boot="demo", offset=0, stamp=None):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_unbalanced_cpu_window_is_local_to_one_metric(self):
+        line = Timeline()
+        line.append(sample(1, 7))
+        frame = sample(2, 82)
+        frame["cpu"] = dict(busy=None, iowait=None, elapsed_ticks=274, expected_ticks=400.0)
+        point = line.append(frame)
+        line.append(sample(3, 0))
+        self.assertIsNone(point.cpu)
+        self.assertIsNone(point.gap)
+        self.assertEqual(point.tasks[0].cpu, 82)
+        self.assertEqual(point.memory, 83)
+        self.assertIn("274", point.cpu_warning)
+        self.assertIn("400", point.cpu_warning)
+        self.assertEqual(select_peak(line.points, "cpu").seq, 1)
+        self.assertEqual([p.cpu for p in aggregate(line.points, 1, "cpu")], [7, None, 0])
+        self.assertFalse(line.points[-1].cpu_warning)
+
     def test_ring_has_an_absolute_limit_even_with_duplicate_timestamps(self):
         line = Timeline(capacity=12)
         for i in range(30):

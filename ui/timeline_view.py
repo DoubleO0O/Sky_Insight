@@ -11,6 +11,8 @@ from widgets import box, button, label
 def reading(point, metric):
     value = getattr(point, metric, None)
     if value is None:
+        if metric == "cpu" and point.cpu_warning:
+            return point.cpu_warning
         return "缺测"
     unit = METRICS[metric][1]
     if unit in ("°C", "MHz"):

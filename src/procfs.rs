@@ -10,9 +10,12 @@ pub struct Cpu(pub [u64; 8]);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CpuUsage {
-    pub busy: f64,
-    pub iowait: f64,
+    pub busy: Option<f64>,
+    pub iowait: Option<f64>,
+    pub busy_ticks: u64,
+    pub iowait_ticks: u64,
     pub elapsed_ticks: u64,
+    pub expected_ticks: f64,
 }
 
 impl Cpu {
@@ -26,20 +29,32 @@ impl Cpu {
         Some(Self(ticks))
     }
 
-    pub fn since(&self, before: Self) -> Option<CpuUsage> {
+    pub fn since(&self, before: Self, expected_ticks: f64) -> Option<CpuUsage> {
+        if !expected_ticks.is_finite() || expected_ticks <= 0.0 {
+            return None;
+        }
         let mut delta = [0_u64; 8];
         for (i, output) in delta.iter_mut().enumerate() {
             *output = self.0[i].checked_sub(before.0[i])?;
         }
         let elapsed_ticks = delta.iter().try_fold(0_u64, |s, v| s.checked_add(*v))?;
-        if elapsed_ticks == 0 {
+        if elapsed_ticks == 0 && expected_ticks <= 8.0 {
             return None;
         }
-        let percent = |t: u64| 100.0 * t as f64 / elapsed_ticks as f64;
+        // Each of the eight USER_HZ columns is quantized independently.
+        // A large difference from monotonic time is a warning, never a
+        // correction factor. Preserve counters for independent inspection.
+        let drift = (elapsed_ticks as f64 - expected_ticks).abs();
+        let credible = elapsed_ticks > 0 && drift <= (expected_ticks * 0.10).max(8.0);
+        let percent = |t: u64| credible.then(|| 100.0 * t as f64 / elapsed_ticks as f64);
+        let busy_ticks = elapsed_ticks - delta[3] - delta[4];
         Some(CpuUsage {
-            busy: percent(elapsed_ticks - delta[3] - delta[4]),
+            busy: percent(busy_ticks),
             iowait: percent(delta[4]),
+            busy_ticks,
+            iowait_ticks: delta[4],
             elapsed_ticks,
+            expected_ticks,
         })
     }
 }
@@ -190,10 +205,10 @@ mod tests {
     #[test]
     fn guest_time_is_not_counted_twice() {
         let end = Cpu::parse("20 10 10 30 10 5 5 10 10 5").unwrap();
-        let usage = end.since(Cpu([0; 8])).unwrap();
+        let usage = end.since(Cpu([0; 8]), 100.0).unwrap();
         assert_eq!(
             (usage.busy, usage.iowait, usage.elapsed_ticks),
-            (60.0, 10.0, 100)
+            (Some(60.0), Some(10.0), 100)
         );
     }
 
@@ -201,14 +216,36 @@ mod tests {
     fn iowait_regression_invalidates_window() {
         assert!(
             Cpu([20, 0, 0, 11, 2, 0, 0, 0])
-                .since(Cpu([0, 0, 0, 0, 3, 0, 0, 0]))
+                .since(Cpu([0, 0, 0, 0, 3, 0, 0, 0]), 30.0)
                 .is_none()
         );
     }
 
     #[test]
     fn zero_elapsed_is_missing() {
-        assert!(Cpu([2; 8]).since(Cpu([2; 8])).is_none());
+        let cpu = Cpu([2; 8]);
+        assert!(cpu.since(cpu, 0.0).is_none());
+        assert!(cpu.since(cpu, 3.0).is_none());
+        let stopped = cpu.since(cpu, 100.0).unwrap();
+        assert!(stopped.busy.is_none() && stopped.iowait.is_none());
+        assert_eq!(stopped.elapsed_ticks, 0);
+    }
+
+    #[test]
+    fn cpu_clock_guard_preserves_raw_counters_and_never_rescales_percentages() {
+        for (ticks, expected) in [(1196, 2007.2), (1509, 2009.3), (450, 400.0)] {
+            let end = Cpu([ticks - 101, 0, 0, 100, 1, 0, 0, 0]);
+            let usage = end.since(Cpu([0; 8]), expected).unwrap();
+            assert_eq!((usage.busy, usage.iowait), (None, None));
+            assert_eq!(usage.busy_ticks, ticks - 101);
+            assert_eq!(usage.iowait_ticks, 1);
+            assert_eq!(usage.elapsed_ticks, ticks);
+        }
+        let rounded = Cpu([10, 0, 0, 10, 0, 0, 0, 0]);
+        let normal = rounded.since(Cpu([0; 8]), 25.0).unwrap();
+        assert_eq!(normal.busy, Some(50.0));
+        assert_eq!(normal.iowait, Some(0.0));
+        assert!(rounded.since(Cpu([0; 8]), f64::NAN).is_none());
     }
 
     #[test]

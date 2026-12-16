@@ -6,9 +6,22 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import hardware
+from devices import processor
+from model import cpu_caption
 
 
 class HardwareTests(unittest.TestCase):
+    def test_cpu_timing_message_distinguishes_baseline_skew_and_idle(self):
+        frame = {"cores": {"cpu0": None}, "cpu": None}
+        self.assertIn("基线", cpu_caption(frame))
+        frame["cpu"] = dict(busy=None, iowait=None, elapsed_ticks=67, expected_ticks=100.0)
+        self.assertIn("计时异常", cpu_caption(frame))
+        rows = dict((name, (value, hint)) for name, value, hint in next(processor(frame, True))[1])
+        self.assertEqual(rows["整机忙碌"][0], "—")
+        self.assertEqual(rows["CPU 计时"][0], "67 / 100.0")
+        frame["cpu"] = dict(busy=0, iowait=0, elapsed_ticks=100, expected_ticks=100.0)
+        self.assertIn("0.0%", cpu_caption(frame))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
