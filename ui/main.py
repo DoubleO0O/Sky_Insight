@@ -63,6 +63,7 @@ class Monitor(Gtk.Application):
         self.header()
         self.layout()
         self.shortcuts()
+        self.window.connect("map", self.watch_size)
         self.window.present()
         if self.emergency:
             self.search.grab_focus()
@@ -91,7 +92,7 @@ class Monitor(Gtk.Application):
         brand.append(label("天空洞察", "brand"))
         head.pack_start(brand)
         head.set_title_widget(label(""))
-        self.status = label("正在读取系统数据…", "live")
+        self.status = label("正在读取系统数据…", "live", ellipsize=Pango.EllipsizeMode.END)
         head.pack_start(self.status)
         head.pack_end(button("切换深浅色", self.theme, icon="weather-clear-night-symbolic"))
         head.pack_end(self.options())
@@ -165,7 +166,8 @@ class Monitor(Gtk.Application):
         tools.append(self.search)
         if not self.emergency:
             tools.append(button("查找文件占用者", self.find_owners, icon="folder-saved-search-symbolic"))
-        tools.append(label("排序", "muted"))
+        self.sort_label = label("排序", "muted")
+        tools.append(self.sort_label)
         self.sort = Gtk.DropDown.new_from_strings(["CPU 占用", "常驻内存", "PID", "进程名称", "线程数", "启动时间"])
         self.sort.connect("notify::selected", self.sort_changed)
         tools.append(self.sort)
@@ -227,14 +229,36 @@ class Monitor(Gtk.Application):
         self.nav.append(self.nav_time)
         self.nav_labels.append(self.nav_time)
         self.nav_buttons["overview"].set_active(True)
-        self.window.connect("notify::default-width", self.resize_navigation)
+
+    def watch_size(self, window):
+        surface = window.get_surface()
+        if getattr(self, "watched_surface", None) is not surface:
+            self.watched_surface = surface
+            surface.connect("notify::width", self.resize_navigation)
+        self.resize_navigation()
 
     def resize_navigation(self, *_):
+        if not self.window:
+            return
+        surface = self.window.get_surface()
+        width = surface.get_width() if surface else self.window.get_width()
+        if width <= 0:
+            return
+        compact = width < 790
+        if compact:
+            self.window.add_css_class("compact")
+        else:
+            self.window.remove_css_class("compact")
+        self.sort_label.set_visible(not compact)
         if self.emergency:
             return
-        narrow = 0 < self.window.get_width() < 980
+        narrow = width < 980
         for text in self.nav_labels:
             text.set_visible(not narrow)
+        for metric in (self.cpu, self.memory):
+            metric.note.set_visible(width >= 640)
+        self.overview.bottom.set_orientation(Gtk.Orientation.VERTICAL if width < 650 else Gtk.Orientation.HORIZONTAL)
+        self.history_page.resize(width)
 
     def add_page(self, name, text, icon, page):
         self.stack.add_named(page, name)

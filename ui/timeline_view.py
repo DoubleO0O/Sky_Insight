@@ -44,7 +44,7 @@ class TimelineView:
         body = box(True, 12)
         self.body = body
         scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=body)
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self.widget.append(scroll)
         panel = box(True, 9, "surface")
         panel.add_css_class("history-panel")
@@ -53,7 +53,7 @@ class TimelineView:
         self.picker = Gtk.DropDown.new_from_strings([v[0] for v in METRICS.values()])
         self.picker.connect("notify::selected", self.change_metric)
         tools.append(self.picker)
-        self.readout = label("", "value", hexpand=True)
+        self.readout = label("", "value", hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         tools.append(self.readout)
         tools.append(button("缩小", lambda _: self.zoom(-1), icon="zoom-out-symbolic"))
         tools.append(button("放大", lambda _: self.zoom(1), icon="zoom-in-symbolic"))
@@ -87,7 +87,7 @@ class TimelineView:
         panel.append(self.range_note)
         body.append(panel)
 
-        details = box(spacing=12, homogeneous=True)
+        details = self.details = box(spacing=12, homogeneous=True)
         tasks = box(True, 8, "surface")
         tasks.add_css_class("history-panel")
         self.tasks_title = label("当时的主要进程", "section-title")
@@ -133,6 +133,10 @@ class TimelineView:
         self.busy = False
         self.last_event_seq = -1
         self.expired = False
+
+    def resize(self, width):
+        self.details.set_orientation(Gtk.Orientation.VERTICAL if width < 850 else Gtk.Orientation.HORIZONTAL)
+        self.details.set_homogeneous(width >= 850)
 
     def export(self, *_):
         from report_view import ReportWindow

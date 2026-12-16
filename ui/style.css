@@ -37,8 +37,8 @@ headerbar { background: @surface; color: @text; border-bottom: 1px solid @line; 
   border: none; box-shadow: none; border-radius: 0; padding: 3px 6px;
 }
 .insight columnview > header > button:not(.titlebutton):not(.flat) { background: transparent; border-radius: 0; border-width: 0; color: @muted; }
-.insight columnview > header { border-bottom: 1px solid @line; }
-.insight columnview row { color: @text; padding: 0 3px; border-color: @line; }
+.insight columnview > header { padding: 3px 0; border-bottom: 1px solid @line; }
+.insight columnview row { color: @text; padding: 0; border-color: @line; }
 .insight columnview row:hover { background-color: alpha(@accent, 0.06); }
 .insight columnview row:selected { background-color: @tint; color: @accent; }
 .insight columnview cell { padding: 7px 9px; }
@@ -66,3 +66,10 @@ popover .options { padding: 10px; }
 .section-title { font-weight: 750; font-size: 15px; }
 .insight scale highlight { background: @accent; }
 .insight scale trough { border: 0; background: @line; }
+.insight.compact .content { padding: 12px 10px 8px; }
+.insight.compact .selection { padding: 6px; }
+.insight.compact .metric { padding: 8px 10px; }
+.insight.compact .title { font-size: 19px; }
+.insight.compact .content button:not(.titlebutton):not(.flat) { padding: 3px 8px; }
+.insight.compact .sidebar { padding: 12px 5px; }
+.insight.compact .sidebar button.nav-item:not(.titlebutton):not(.flat) { padding: 4px 8px; }
