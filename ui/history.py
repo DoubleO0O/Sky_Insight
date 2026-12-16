@@ -175,6 +175,7 @@ class Timeline:
         self._span_ms = 0
         self._weights = deque()
         self._items = 0
+        self.next_gap = None
 
     def set_minutes(self, value):
         if value not in (15, 30, 60):
@@ -209,14 +210,21 @@ class Timeline:
 
     def append(self, frame, pins=frozenset()):
         point = digest(frame, pins)
+        if self.points:
+            gap = self.next_gap or gap_reason(self.points[-1], point, self.expected_ms)
+            if gap:
+                point = replace(point, gap=gap)
+        self.next_gap = None
+        return self.remember(point)
+
+    def remember(self, point):
+        """Use the same capacity and time accounting for new and transferred points."""
         if len(self.points) == self.points.maxlen:
             self._discard()
+        if point.gap:
+            self.gaps += 1
         if self.points:
             prev = self.points[-1]
-            gap = gap_reason(prev, point, self.expected_ms)
-            if gap:
-                self.gaps += 1
-                point = replace(point, gap=gap)
             step = point.elapsed_ms - prev.elapsed_ms
             if step < 0 or prev.boot != point.boot:
                 step = self.expected_ms
@@ -228,6 +236,7 @@ class Timeline:
         return point
 
     def clear(self):
+        self.next_gap = None
         self.points.clear()
         self._weights.clear()
         self._span_ms = self._items = self.gaps = 0

@@ -9,7 +9,7 @@
 | U7 至 U8 | `tests/test_layouts.py`、`tests/gtk_panels.py`、`tests/test_report.py`、`tests/gtk_report.py` | 双屏拔插、布局持久化、报告预览、保存及脱敏回读 |
 | D1 至 D2 | `src/procfs.rs`、`src/sampler.rs` | 独立复算、共享映射及至少 30 对同窗样本 |
 | D3 至 D6 | `tests/test_hardware.py`、`tests/test_probe.py`、`src/counters.rs` | 实际驱动、厂商对照、硬件休眠、设备热插拔、各接口的动态计量 |
-| H1 至 H5 | `tests/test_history.py`、`tests/test_archive.py`、`tests/test_recording.py`、`tests/gtk_archive.py` | 有界存储、负载、数据故障、休眠与重启 |
+| H1 至 H5 | `tests/test_history.py`、`tests/test_memory_session.py`、`tests/test_login.py`、`tests/gtk_background.py`、`tests/test_archive.py`、`tests/test_recording.py`、`tests/gtk_archive.py` | 有界存储、关窗及重开、真实登录、负载、数据故障、休眠与重启 |
 | P1 至 P2 | 功耗、性能和连续运行 | 真实混合显卡、冷热启动、受限压力、完整 8 小时 |
 | S1 至 S4 | 桌面会话内各应用和可用服务 | 同环境真实包、能力协商和断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |

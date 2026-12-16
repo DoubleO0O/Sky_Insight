@@ -6,12 +6,13 @@ from pathlib import Path
 from threading import Thread
 
 from archive import ArchiveError, Policy
+from background import Background
 from gi.repository import Gio, GLib, Gtk, Pango
+from memory_session import INTERVALS
 from model import size
 from recording import Recorder, browse, clear, default_folder, explain
 from widgets import box, button, label
 
-INTERVALS = (250, 500, 1000, 2000, 5000, 10000)
 PERIODS = (1, 2, 5, 10, 30, 60)
 SPANS = (1800, 3600, 28800, 86400, 604800, 2592000)
 LIMITS = (16, 64, 256, 1024, 4096)
@@ -57,6 +58,7 @@ class RecordView:
         self.memory_usage = label("", "caption", wrap=True)
         memory.append(self.memory_usage)
         self.memory_section = memory
+        self.background = Background(self)
         self.archive = self.section("长期本地记录")
         self.archive.append(
             label(

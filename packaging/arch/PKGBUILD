@@ -49,6 +49,10 @@ package() {
     local appid='io.github.DoubleO0O.SkyInsight'
     install -Dm755 "$srcdir/target/release/sky-insight-engine" "$appdir/sky-insight-engine"
     install -Dm755 packaging/arch/sky-insight "$pkgdir/usr/bin/sky-insight"
+    local units="$pkgdir/usr/lib/systemd/user"
+    install -Dm644 packaging/arch/sky-insight-login.service "$units/sky-insight-login.service"
+    install -dm755 "$units/graphical-session.target.wants"
+    ln -s ../sky-insight-login.service "$units/graphical-session.target.wants/sky-insight-login.service"
     install -m644 ui/*.py ui/*.css ui/sky-insight.svg "$appdir"
     printf '%s\n' "$pkgver-$pkgrel" > "$appdir/package-version"
     install -Dm644 "packaging/arch/$appid.desktop" "$pkgdir/usr/share/applications/$appid.desktop"

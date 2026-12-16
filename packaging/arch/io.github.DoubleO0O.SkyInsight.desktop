@@ -14,3 +14,9 @@ Categories=System;Monitor;GTK;
 Keywords=CPU;Memory;Process;Monitor;
 Keywords[zh_CN]=资源;监视;进程;内存;
 StartupNotify=true
+Actions=StopBackground;
+
+[Desktop Action StopBackground]
+Name=Stop background recording
+Name[zh_CN]=停止本次后台记录
+Exec=sky-insight --stop-background

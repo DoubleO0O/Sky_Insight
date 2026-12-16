@@ -4,6 +4,14 @@ import os
 from pathlib import Path
 import sys
 
+# Session commands also work on a minimal desktop without a display server.
+if __name__ == "__main__" and sys.argv[1:] == ["--login"]:
+    from resident import main as login_main
+    raise SystemExit(login_main(login=True))
+if __name__ == "__main__" and sys.argv[1:] in (["--background-status"], ["--stop-background"]):
+    from background import remote
+    raise SystemExit(remote(sys.argv[1] == "--stop-background"))
+
 # Avoid creating a GPU rendering context for the process table.
 os.environ.setdefault("GSK_RENDERER", "cairo")
 
@@ -23,7 +31,7 @@ VERSION = (HERE / "package-version").read_text().strip() if (HERE / "package-ver
 
 
 class Monitor(Gtk.Application):
-    def __init__(self, emergency=False):
+    def __init__(self, emergency=False, *, restored=None):
         app_id = "io.github.DoubleO0O.SkyInsight"
         flags = Gio.ApplicationFlags.FLAGS_NONE
         if emergency:
@@ -31,6 +39,10 @@ class Monitor(Gtk.Application):
             flags = Gio.ApplicationFlags.NON_UNIQUE
         super().__init__(application_id=app_id, flags=flags)
         self.emergency = emergency
+        self.restored = restored
+        self.keep = restored is not None and not emergency
+        self.transferring = False
+        self.transfer = None
         self.window = None
         self.feed = None
         self.table = ProcessTable()
@@ -70,8 +82,16 @@ class Monitor(Gtk.Application):
         try:
             self.feed = Feed(self.receive, emergency=self.emergency)
             if not self.emergency:
-                from probe import Probe
-                self.probe = Probe()
+                from probe import INTERVAL, Probe
+                self.probe = Probe(self.restored.mode if self.restored else "balanced")
+                if self.restored:
+                    from memory_session import INTERVALS
+                    self.table.pins = self.restored.pins
+                    self.devices.mode.set_selected(tuple(INTERVAL).index(self.restored.mode))
+                    self.record.interval.set_selected(INTERVALS.index(self.timeline.expected_ms))
+                    self.history_page.minutes.set_selected((15, 30, 60).index(self.timeline.minutes))
+                    self.restored = None
+                    self.open_page("history")
         except OSError:
             self.error("无法启动采集器，请检查安装是否完整")
 
@@ -95,6 +115,10 @@ class Monitor(Gtk.Application):
         self.status = label("正在读取系统数据…", "live", ellipsize=Pango.EllipsizeMode.END)
         head.pack_start(self.status)
         if not self.emergency:
+            self.background_indicator = button("后台已允许", lambda _: self.open_page("record"),
+                                               "关闭窗口后继续内存记录。Ctrl+Q 完全退出。")
+            self.background_indicator.set_visible(False)
+            head.pack_start(self.background_indicator)
             self.record_indicator = button("长期记录", lambda _: self.open_page("record"))
             self.record_indicator.set_visible(False)
             head.pack_start(self.record_indicator)
@@ -215,7 +239,7 @@ class Monitor(Gtk.Application):
         from record_view import RecordView
         from timeline_view import TimelineView
         self.history_metrics = METRICS
-        self.timeline = Timeline()
+        self.timeline = self.restored.line if self.restored else Timeline()
         self.overview = Overview(self)
         self.history_page = TimelineView(self)
         self.record = RecordView(self)
@@ -335,7 +359,7 @@ class Monitor(Gtk.Application):
             "<Control>d": lambda: self.toggle_pin(None),
             "F5": lambda: self.refresh(None),
             "<Control>e": lambda: self.controls.request("terminate"),
-            "<Control>q": lambda: self.window.close(),
+            "<Control>q": self.quit_completely,
         }
         for i, (key, callback) in enumerate(callbacks.items()):
             name = f"shortcut{i}"
@@ -344,7 +368,49 @@ class Monitor(Gtk.Application):
             self.window.add_action(action)
             self.set_accels_for_action("win." + name, [key])
 
+    def begin_transfer(self):
+        from threading import Thread
+        from memory_session import MemorySession, SessionError
+
+        if self.transferring:
+            return
+        self.transferring = True
+        self.window.set_sensitive(False)
+        self.status.set_text("正在切换到后台…")
+        state = MemorySession(self.timeline, self.table.pins, self.probe.mode if self.probe else "off")
+
+        def prepare():
+            try:
+                fd = state.seal()
+            except (ValueError, OSError, SessionError):
+                fd = None
+            GLib.idle_add(self.transfer_ready, fd)
+
+        Thread(target=prepare, name="sky-background", daemon=True).start()
+
+    def transfer_ready(self, fd):
+        self.transferring = False
+        if self.window and self.keep and fd is not None:
+            self.transfer = fd
+            self.quit_completely()
+        else:
+            if fd is not None:
+                os.close(fd)
+            if self.window:
+                self.window.set_sensitive(True)
+                self.open_page("record")
+                self.record.background.status.set_text("已取消切换或当前内存不足。实时记录仍在继续。")
+        return GLib.SOURCE_REMOVE
+
+    def quit_completely(self):
+        self.keep = False
+        if self.window:
+            self.window.close()
+
     def on_close(self, *args):
+        if self.keep and self.feed and self.feed.child.poll() is None:
+            self.begin_transfer()
+            return True
         if not self.emergency:
             self.management.close()
             self.record.close()
@@ -385,6 +451,8 @@ class Monitor(Gtk.Application):
         self.empty.set_text(text)
 
     def receive(self, frame):
+        if self.transferring:
+            return
         if "error" in frame:
             self.error(frame["error"])
             return
@@ -392,6 +460,7 @@ class Monitor(Gtk.Application):
             frame["hardware"] = self.probe.snapshot()
         if self.timeline is not None:
             point = self.timeline.append(frame, self.table.pins)
+            self.record.background.progress()
             self.record.receive(point)
             self.dashboard.refresh()
         painted = self.table.accept(frame)
@@ -560,10 +629,27 @@ class Monitor(Gtk.Application):
 def main():
     parser = argparse.ArgumentParser(description="天空洞察 · Sky Insight")
     parser.add_argument("--version", action="version", version=f"Sky Insight {VERSION}")
-    parser.add_argument('--emergency', action='store_true', help='独立启动应急进程表')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--emergency', action='store_true', help='独立启动应急进程表')
+    modes.add_argument("--stop-background", action="store_true", help="停止本次后台记录")
+    modes.add_argument("--background-status", action="store_true", help="查看当前后台状态")
+    modes.add_argument("--login", action="store_true", help="仅在已允许登录记录时启动")
     args = parser.parse_args()
+    if args.login or args.background_status or args.stop_background:
+        parser.error("请仅指定一个完整的会话选项")
     GLib.set_application_name("天空洞察")
-    return Monitor(args.emergency).run([sys.argv[0]])
+    if args.emergency:
+        return Monitor(True).run([sys.argv[0]])
+    from memory_session import SessionError, receive, switch
+    try:
+        app = Monitor(restored=receive())
+        result = app.run([sys.argv[0]])
+        if app.transfer is not None:
+            switch(app.transfer, background=True)
+        return result
+    except (SessionError, OSError) as exc:
+        print(f"前后台切换失败，{type(exc).__name__}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
