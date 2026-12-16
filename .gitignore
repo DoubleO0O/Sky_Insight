@@ -1,0 +1,31 @@
+# Rust and Arch build output
+/target/
+/pkg/
+/srcpkg/
+*.pkg.tar.*
+*.src.tar.*
+/packaging/arch/pkg/
+/packaging/arch/src/
+
+# Private development state and local evidence
+/.local/
+/.private/
+/.cache/
+/artifacts/
+/evidence/
+/logs/
+/snapshots/
+/vm/
+.env
+.env.*
+*.log
+*.sqlite*
+*.qcow2
+*.vhdx
+*.pem
+*.key
+
+# Editor state
+/.idea/
+/.vscode/
+*~
