@@ -65,16 +65,28 @@ def exited(fd, wait_ms=0):
     return bool(poll.poll(wait_ms))
 
 
-class PendingAction:
+def verify_instance(target, fd, created):
+    if fd is None or exited(fd):
+        raise Refused("进程已退出或操作已取消")
+    if not 0 <= time.monotonic() - created <= 30:
+        raise Refused("确认已过期，请重新选择")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    start, uid, name, state, _ = read_identity(target.pid)
+    if (boot, start, uid, name) != (target.boot, target.start, target.uid, target.name):
+        raise Refused("进程身份发生变化，未执行")
+    if uid != os.geteuid() or uid == 0 or state in ("Z", "X", "x") or exited(fd):
+        raise Refused("目标已退出或权限发生变化")
+    signal.pidfd_send_signal(fd, 0)
+    return state
+
+
+class Pinned:
     """Own one pidfd from before the confirmation until cancel or completion."""
 
-    def __init__(self, target, action, protected=()):
+    def __init__(self, target, protected=()):
         self.fd = None
         self.target = target
-        self.action = action
         self.created = time.monotonic()
-        if action not in ACTIONS:
-            raise Refused("不支持此操作")
         if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
             raise Refused("系统缺少安全的进程句柄，已禁用操作")
         if target.pid <= 1 or target.pid in protected or target.pid in (os.getpid(), os.getppid()):
@@ -91,22 +103,27 @@ class PendingAction:
             raise
 
     def check(self):
-        if self.fd is None or exited(self.fd):
-            raise Refused("进程已退出或操作已取消")
-        if time.monotonic() - self.created > 30:
-            raise Refused("确认已过期，请重新选择")
-        target = self.target
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        start, uid, name, state, _ = read_identity(target.pid)
-        if (boot, start, uid, name) != (target.boot, target.start, target.uid, target.name):
-            raise Refused("进程身份发生变化，未执行")
-        if uid != os.geteuid() or state in ("Z", "X", "x") or exited(self.fd):
-            raise Refused("目标已退出或权限发生变化")
+        return verify_instance(self.target, self.fd, self.created)
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+class PendingAction(Pinned):
+    def __init__(self, target, action, protected=()):
+        if action not in ACTIONS:
+            raise Refused("不支持此操作")
+        self.action = action
+        super().__init__(target, protected)
+
+    def check(self):
+        state = super().check()
         if self.action == "resume" and state != "T":
             raise Refused("进程当前不处于可继续的暂停状态")
         if self.action == "pause" and state in ("T", "t"):
             raise Refused("目标已暂停或正在被调试")
-        signal.pidfd_send_signal(self.fd, 0)
         return state
 
     def confirm(self):
@@ -133,11 +150,6 @@ class PendingAction:
             if self.action == "resume" and state not in ("T", "t", "X", "Z"):
                 return "已确认进程继续运行"
         return "已发送请求，尚未观察到目标状态变化"
-
-    def close(self):
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
 
 
 def reason(exc):

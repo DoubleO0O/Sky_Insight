@@ -22,8 +22,41 @@ class ProcessControls:
                 self.popover.popdown()
                 self.request(key)
             choices.append(button(f"{text}  ·  {sig.name}", clicked, hint))
+        choices.append(Gtk.Separator())
+        self.current_nice = label("主线程优先级", "muted")
+        choices.append(self.current_nice)
+        row = box(spacing=6)
+        self.nice = Gtk.SpinButton.new_with_range(-20, 19, 1)
+        self.nice.set_numeric(True)
+        self.nice.set_tooltip_text("Nice 值越小，CPU 调度优先级越高。提高优先级可能需要额外权限。")
+        self.adjust = button("调整 Nice", self.adjust_nice)
+        row.append(self.nice)
+        row.append(self.adjust)
+        choices.append(row)
+        choices.append(label("数值越大，优先级越低。", "caption"))
+        self.nice_for = None
+        self.nice.connect("value-changed", self.nice_changed)
+        self.popover.connect("show", self.show_nice)
         self.popover.set_child(choices)
         self.menu.set_popover(self.popover)
+
+    def show_nice(self, *_):
+        table = self.monitor.table
+        current = (table.selection() or {}).get("nice")
+        self.nice_for = (table.selected, current)
+        self.nice.set_sensitive(current is not None)
+        self.current_nice.set_text(f"主线程 Nice    {current}" if current is not None else "无法读取 Nice")
+        self.nice.set_value(current or 0)
+        self.nice_changed()
+
+    def nice_changed(self, *_):
+        self.adjust.set_sensitive(bool(self.nice_for and self.nice_for[1] is not None
+                                      and self.nice.get_value_as_int() != self.nice_for[1]))
+
+    def adjust_nice(self, *_):
+        self.nice.update()
+        self.popover.popdown()
+        self.request("nice")
 
     def update(self):
         app, table = self.monitor, self.monitor.table
@@ -42,17 +75,30 @@ class ProcessControls:
             if app.current_page != "tasks" or table.frozen or row is None or table.selected not in table.live or not app.feed:
                 raise Refused("仅可在实时列表中操作当前进程")
             target = Target.from_row(table.frame, row)
-            self.pending = PendingAction(target, action, (app.feed.child.pid,))
+            protected = (app.feed.child.pid,)
+            if action == "nice":
+                from priority import PendingNice
+                if self.nice_for != (table.selected, row.get("nice")):
+                    raise Refused("选中实例或 Nice 已经改变，请重新打开管理菜单")
+                value = self.nice.get_value_as_int()
+                self.pending = PendingNice(target, row["nice"], value, protected)
+                text = f"调整主线程 Nice    {row['nice']} → {value}"
+                confirm = "确认调整"
+                hint = ("仅更改这一进程的主线程，不更改其他线程或同组进程。数值越大优先级越低。"
+                        "系统可能不允许恢复到较高优先级，运行速度和响应会受到影响。")
+            else:
+                self.pending = PendingAction(target, action, protected)
+                text, sig, hint = ACTIONS[action]
+                confirm = f"{text} · {sig.name}"
         except (Refused, OSError, ValueError, IndexError, StopIteration) as exc:
             app.notice(reason(exc))
             return
         self.update()
-        text, sig, hint = ACTIONS[action]
         info = (f"{target.name}    PID {target.pid}    UID {target.uid}\n"
                 f"启动标识 {target.start} ticks    ·    仅此实例\n\n{hint}\n"
                 "进程可能包含未保存的内容。确认在 30 秒后失效。")
         dialog = Gtk.AlertDialog(message=f"{text}？", detail=info)
-        dialog.set_buttons(["取消", f"{text} · {sig.name}"])
+        dialog.set_buttons(["取消", confirm])
         dialog.set_default_button(0)
         dialog.set_cancel_button(0)
         self.cancel = Gio.Cancellable()

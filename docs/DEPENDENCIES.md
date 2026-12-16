@@ -38,6 +38,8 @@
 - [Linux procfs](https://docs.kernel.org/filesystems/proc.html) 和 [进程 stat 字段](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
 - [systemd 桌面应用分组](https://systemd.io/DESKTOP_ENVIRONMENTS/)、[打开的文件描述符](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) 与 [TCP 表格式](https://docs.kernel.org/networking/proc_net_tcp.html)。关联连接时核对进程身份、描述符与套接字 inode。
 - [压力停顿指标 PSI](https://docs.kernel.org/accounting/psi.html) 与 [pidfd_open](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)
+- [setpriority](https://man7.org/linux/man-pages/man2/setpriority.2.html)、[setpgid](https://man7.org/linux/man-pages/man2/setpgid.2.html) 和 [Linux 进程编号生命周期](https://github.com/torvalds/linux/blob/master/kernel/pid.c)。主线程 Nice 调整由同会话的一次性辅助进程执行。辅助进程先核对原 pidfd，临时加入已有的目标进程组，再次检查原句柄、用户和实例。辅助进程本身持有与目标 PID 相同的组号，使内核在调用期间不能将该编号重新发放。只调用 `PRIO_PROCESS`。无法满足条件时拒绝操作。
+- [systemd 图形会话目标](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#graphical-session.target) 和 [单元条件](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#ConditionPathExists=)。登录记录同时检查服务条件与本人的授权文件。前后台切换通过只读封印的匿名内存文件传递有限历史。
 - [内核 DRM 客户端统计](https://docs.kernel.org/gpu/drm-usage-stats.html)、[硬件监控](https://docs.kernel.org/hwmon/sysfs-interface.html)、[电源类接口](https://docs.kernel.org/power/power_supply_class.html)
 - [AMD 设备计数器](https://docs.kernel.org/gpu/amdgpu/driver-misc.html) 和 [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/)。后者按需调用已安装的程序，不随包分发。
 - [GTK ColumnView](https://docs.gtk.org/gtk4/class.ColumnView.html) 及 [PyGObject 安装说明](https://pygobject.gnome.org/getting_started.html)
