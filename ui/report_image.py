@@ -65,6 +65,7 @@ def render(doc):
             text(748, y + 12, measure(peak["value"], unit), 22, color, True)
             text(748, y + 50, utc(peak["wall_ms"]), 16, MUTED)
             limit = 100 if unit == "%" else max(peak["value"], 1)
+            floor = min(0, min((getattr(p, key) or 0 for p in doc.points), default=0))
             ctx.set_source_rgb(*color)
             ctx.set_line_width(2.4)
             ctx.set_line_cap(cairo.LINE_CAP_ROUND)
@@ -77,7 +78,7 @@ def render(doc):
                 if value is None:
                     continue
                 x = 286 + 405 * i / max(1, len(doc.points) - 1)
-                z = y + 75 - min(1, max(0, value / limit)) * 56
+                z = y + 75 - min(1, max(0, (value - floor) / (limit - floor))) * 56
                 if not active:
                     ctx.move_to(x, z)
                     ctx.line_to(x, z)

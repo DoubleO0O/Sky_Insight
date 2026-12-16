@@ -4,9 +4,9 @@ import secrets
 import time
 from itertools import islice
 
-from devices import speed
+from devices import quantity, speed
 from gi.repository import Gdk, GLib, GObject, Gtk, Pango
-from history import METRICS
+from history import METRICS, SENSOR_METRICS
 from layouts import places
 from model import percent, stamp
 from widgets import box, button, label, plot
@@ -76,15 +76,27 @@ class Tile:
         key = self.item["metric"]
         value = getattr(points[-1], key)
         app = self.board.controller.app
-        text = "缺测" if value is None else (percent(value) if METRICS[key][1] == "%" else
-                speed(value, app.table.binary, app.bits and key in ("net_up", "net_down")))
+        unit = METRICS[key][1]
+        if value is None:
+            text = "缺测"
+        elif unit == "%":
+            text = percent(value)
+        elif unit in ("MHz", "°C"):
+            text = quantity(value, unit)
+        else:
+            text = speed(value, app.table.binary, app.bits and key in ("net_up", "net_down"))
         self.number.set_markup(f'<span foreground="{self.item["colour"]}">{text}</span>')
-        self.at.set_text(stamp(points[-1].wall_ms))
-        note = f"{METRICS[key][0]}    {text}    ·    {stamp(points[0].wall_ms)} – {self.at.get_text()}"
+        self.at.set_text(stamp(points[-1].measured_at(key)))
+        note = f"{METRICS[key][0]}    {text}    ·    {stamp(points[0].measured_at(key))} – {self.at.get_text()}"
+        if key in SENSOR_METRICS:
+            note += "    ·    硬件按单独周期更新"
         self.widget.set_tooltip_text(note)
         if self.item["view"] == "graph":
             self.series = [None if p.gap else getattr(p, key) for p in points]
-            if METRICS[key][1] != "%":
+            if unit == "°C":
+                floor = min(0, min(((v or 0) for v in self.series), default=0))
+                self.series = [v - floor if v is not None else None for v in self.series]
+            if unit != "%":
                 self.limit = max(1, max((v or 0) for v in self.series))
             self.chart.queue_draw()
 

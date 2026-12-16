@@ -14,6 +14,7 @@ if not os.environ.get("DISPLAY") or os.environ["DISPLAY"] != os.environ.get("SKY
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 from main import GLib, Monitor
+from test_diagnostics import point
 
 app = Monitor()
 errors = []
@@ -33,6 +34,19 @@ def steps():
     assert not timeline.drawing and not timeline.readout.get_text()
     assert not timeline.cursor.get_sensitive() and not timeline.selection()
     assert not any(name.get_text() or amount.get_text() for name, amount in timeline.rankings)
+    pressure = [point(i, v, cpu_psi=14) for i, v in enumerate((87, 99, 92), start=1)]
+    timeline.use_archive(SimpleNamespace(points=pressure, earlier=False, later=False, first=1, last=3))
+    yield 180
+    card = timeline.events_box.get_last_child()
+    header = card.get_first_child()
+    assert "3.00 秒" in header.get_first_child().get_text()
+    assert "editor" in card.get_last_child().get_text()
+    header.get_last_child().emit("clicked")
+    yield 180
+    assert timeline.selected == pressure[1].key
+    assert "99.0%" in timeline.findings.get_text()
+    assert "MHz" in timeline.explanation.get_text() and "°C" in timeline.explanation.get_text()
+    print("PASS event duration, context and jump to actual peak")
     timeline.resume()
     assert timeline.drawing and timeline.cursor.get_sensitive()
     print("PASS empty archive clears old chart, peak, identities and cursor")

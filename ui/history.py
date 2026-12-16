@@ -3,11 +3,12 @@ from collections import deque
 from dataclasses import dataclass, replace
 from heapq import nlargest
 from hashlib import blake2s
-from math import ceil
+from math import ceil, isfinite
 from sys import getsizeof
 
+from diagnostics import describe as describe, events as events, evidence as evidence
 from groups import application_key, display_name, task_name
-from model import identity, percent, size
+from model import identity
 
 TOP = 5
 PARTNER_LIMIT = 16
@@ -23,7 +24,13 @@ METRICS = {
     "io_psi": ("I/O 停顿", "%"),
     "swap_out": ("换出", "B/s"),
     "gpu": ("GPU 忙碌", "%"),
+    "swap_in": ("换入", "B/s"),
+    "cpu_mhz": ("平均 CPU 频率", "MHz"),
+    "cpu_temp": ("最高 CPU 温度", "°C"),
+    "gpu_temp": ("最高 GPU 温度", "°C"),
 }
+SENSOR_METRICS = frozenset(("gpu", "cpu_mhz", "cpu_temp", "gpu_temp"))
+CPU_DRIVERS = frozenset(("coretemp", "k10temp", "k8temp", "zenpower", "cpu_thermal", "x86_pkg_temp"))
 
 
 @dataclass(slots=True, frozen=True)
@@ -64,10 +71,37 @@ class Point:
     gpu: float | None
     tasks: tuple
     sources: tuple
+    swap_in: float | None = None
+    cpu_mhz: float | None = None
+    cpu_temp: float | None = None
+    gpu_temp: float | None = None
+    sensor_ms: int | None = None
 
     @property
     def key(self):
         return self.boot, self.seq, self.wall_ms
+
+    def measured_at(self, metric):
+        if metric in SENSOR_METRICS and self.sensor_ms is not None:
+            return self.sensor_ms
+        return self.wall_ms
+
+
+def sensor_context(hardware):
+    """Retain limited summary values, not raw labels, paths or device addresses."""
+    def valid(value, low, high):
+        return type(value) in (float, int) and isfinite(value) and low <= value <= high
+
+    frequencies = [v for v in hardware.get("frequencies", {}).values() if valid(v, 0, 1_000_000)]
+    cpu = (row.get("value") for row in hardware.get("sensors", ())
+           if row.get("chip", "").lower() in CPU_DRIVERS and row.get("unit") == "°C")
+    gpu = (row.get("temperature") for row in hardware.get("cards", ()))
+    return (
+        sum(frequencies) / len(frequencies) if frequencies else None,
+        max((v for v in cpu if valid(v, -273.15, 250)), default=None),
+        max((v for v in gpu if valid(v, -273.15, 250)), default=None),
+        hardware.get("wall_ms"),
+    )
 
 
 def complete_sum(rows, field):
@@ -89,7 +123,8 @@ def digest(frame, pins, top=TOP):
     disks, nets = endpoints(sys)
     memory = frame.get("memory")
     used = memory and memory.get("used")
-    gpu = (frame.get("hardware") or {}).get("gpu_busy")
+    hardware = frame.get("hardware") or {}
+    gpu = hardware.get("gpu_busy")
     tasks = frame["processes"]
 
     def pressure(resource):
@@ -133,7 +168,8 @@ def digest(frame, pins, top=TOP):
                  complete_sum(disks, "read_bps"), complete_sum(disks, "write_bps"),
                  complete_sum(nets, "rx_bps"), complete_sum(nets, "tx_bps"),
                  pressure("cpu"), pressure("memory"), pressure("io"), sys.get("swap_out_bps"),
-                 gpu, tuple(compact), (len(disks), len(nets), (frame.get("hardware") or {}).get("gpu_state")))
+                 gpu, tuple(compact), (len(disks), len(nets), hardware.get("gpu_state")),
+                 sys.get("swap_in_bps"), *sensor_context(hardware))
 
 
 def matching_consumers(point, query):
@@ -275,49 +311,3 @@ def aggregate(points, buckets, metric):
                     output.append(block[0])
                 output.append(peak)
     return output
-
-
-def evidence(point):
-    """Return observations and suggested checks. No automated attribution."""
-    if point is None:
-        return []
-    result = []
-    if (point.cpu or 0) >= 85 or (point.cpu_psi or 0) >= 10:
-        result.append(("CPU 繁忙", f"忙碌 {percent(point.cpu)}，等待 {percent(point.cpu_psi)}", "核对当时的单核占用与运行队列"))
-    elif any((task.cpu or 0) >= 85 for task in point.tasks):
-        result.append(("单进程 CPU 峰值", f"最高 {percent(max(t.cpu or 0 for t in point.tasks))}", "检查工作线程与同窗 CPU 等待"))
-    if (point.memory or 0) >= 90 or (point.mem_psi or 0) >= 5 or (point.swap_out or 0) >= 1_048_576:
-        result.append(("内存压力", f"占用 {percent(point.memory)}，停顿 {percent(point.mem_psi)}", "比较换出和 PSS，勿累加共享页"))
-    if (point.io_psi or 0) >= 5 or (point.disk_write or 0) >= 32 * 1024**2:
-        result.append(("磁盘活动", f"写入 {size(point.disk_write)}/s，停顿 {percent(point.io_psi)}", "核对写缓存及设备延迟"))
-    if (point.gpu or 0) >= 90:
-        result.append(("GPU 繁忙", f"引擎占用 {percent(point.gpu)}", "按设备核对引擎和任务归属"))
-    return result
-
-
-def describe(point):
-    if point is None:
-        return "此时段没有采样数据"
-    findings = evidence(point)
-    if not findings:
-        return "所选采样点未触发压力阈值"
-    return "  ·  ".join(f"{title}   {reading}。{next_step}" for title, reading, next_step in findings)
-
-
-def events(points):
-    found = []
-    active = {}
-    for point in points:
-        if point.gap:
-            active.clear()
-        alerts = evidence(point)
-        for title, reading, hint in alerts:
-            if title not in active:
-                item = {"title": title, "first": point, "last": point, "reading": reading, "hint": hint}
-                active[title] = item
-                found.append(item)
-            else:
-                active[title]["last"] = point
-        present = {a[0] for a in alerts}
-        active = {title: item for title, item in active.items() if title in present}
-    return found

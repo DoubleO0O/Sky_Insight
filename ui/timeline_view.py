@@ -2,7 +2,8 @@
 from datetime import datetime
 from gi.repository import Gtk, Pango
 
-from history import METRICS, TOP, aggregate, describe, events, find_consumer, matching_consumers, select_peak
+from diagnostics import context, missing, quantity
+from history import METRICS, SENSOR_METRICS, TOP, aggregate, describe, events, find_consumer, matching_consumers, select_peak
 from model import percent, size, stamp
 from widgets import box, button, label
 
@@ -11,11 +12,14 @@ def reading(point, metric):
     value = getattr(point, metric, None)
     if value is None:
         return "缺测"
-    return percent(value) if METRICS[metric][1] == "%" else f"{size(value)}/s"
+    unit = METRICS[metric][1]
+    if unit in ("°C", "MHz"):
+        return quantity(value, unit)
+    return percent(value) if unit == "%" else f"{size(value)}/s"
 
 
 def format_task(task, metric):
-    if metric in ("memory", "mem_psi", "swap_out"):
+    if metric in ("memory", "mem_psi", "swap_out", "swap_in"):
         return size(task.rss)
     if metric in ("disk_read", "disk_write", "io_psi"):
         value = task.read if metric == "disk_read" else task.write
@@ -24,7 +28,7 @@ def format_task(task, metric):
 
 
 def rank(tasks, metric):
-    column = {"memory": "rss", "mem_psi": "rss", "swap_out": "rss",
+    column = {"memory": "rss", "mem_psi": "rss", "swap_out": "rss", "swap_in": "rss",
               "disk_read": "read", "disk_write": "write", "io_psi": "write"}.get(metric, "cpu")
     return sorted(tasks, key=lambda p: (getattr(p, column) is None, -(getattr(p, column) or 0), p.pid))
 
@@ -323,7 +327,7 @@ class TimelineView:
         self.first.set_text(stamp(self.drawing[0].wall_ms))
         self.last.set_text(stamp(self.drawing[-1].wall_ms))
         peak = select_peak(self.drawing, self.metric)
-        self.limit.set_text(f"峰值 {reading(peak, self.metric)}  ·  {stamp(peak.wall_ms)}" if peak else "本段没有有效采样")
+        self.limit.set_text(f"峰值 {reading(peak, self.metric)}  ·  {stamp(peak.measured_at(self.metric))}" if peak else "本段没有有效采样")
         points = self.selection()
         if self.expired:
             note = "原采样点已超出保留范围，当前显示最早的可用记录"
@@ -339,7 +343,7 @@ class TimelineView:
         self.range_note.set_text(note + (f"  ·  {current.gap}" if current.gap else ""))
         self.chart.queue_draw()
         self.fill_details(current)
-        bounds = (self.points[0].key, self.points[-1].key, n)
+        bounds = (self.points[0].key, current.key, self.index)
         if bounds != self.event_range:
             self.event_list()
             self.event_range = bounds
@@ -349,7 +353,7 @@ class TimelineView:
     def fill_details(self, current):
         tasks = matching_consumers(current, self.query) if self.query else current.tasks
         ordering = rank(tasks, self.metric)
-        title = "同期 CPU 排行" if self.metric in ("net_up","net_down","gpu") else "当时的主要进程"
+        title = "同期 CPU 排行" if self.metric in SENSOR_METRICS or self.metric in ("net_up","net_down") else "当时的主要进程"
         self.tasks_title.set_text(f"此时匹配 {len(tasks)} 项 · 前 {TOP} 名" if self.query else title)
         for index, (name, amount) in enumerate(self.rankings):
             if index >= len(ordering):
@@ -363,29 +367,53 @@ class TimelineView:
             name.set_tooltip_text(f"{task.name}  ·  PID {task.pid}  ·  启动标识 {task.start} ticks{suffix}")
             amount.set_text(format_task(task, self.metric))
         self.findings.set_text(describe(current))
-        missing = [key for key, metric in (("GPU",current.gpu),("CPU PSI",current.cpu_psi),
-                                           ("内存 PSI",current.mem_psi),("I/O PSI",current.io_psi)) if metric is None]
-        resolution = f"{current.window_ms / 1000:.2f} 秒" if current.window_ms else "首帧"
-        note = f"采样窗口 {resolution}。同期出现不证明因果，短于窗口的峰值可能漏采。"
-        if missing:
-            note += "  缺测 " + "、".join(missing)
+        absent = missing(current)
+        resolution = f"{current.window_ms / 1000:.2f} 秒" if current.window_ms else "建立基线"
+        note = f"{context(current)}。采样窗口 {resolution}。同期出现不证明因果，短于窗口的峰值可能漏采。"
+        if self.metric in SENSOR_METRICS:
+            note += " 传感器按独立周期更新，连续点可能来自同一读数。"
+        if absent:
+            note += "  缺测 " + absent
         self.explanation.set_text(note)
 
     def event_list(self):
         while (item := self.events_box.get_first_child()) is not None:
             self.events_box.remove(item)
-        self.events_box.append(label("近期压力事件", "section-title"))
-        alerts = events(self.points)
+        bar = box()
+        bar.append(label("截至所选时间的压力事件", "section-title", hexpand=True))
+        self.events_box.append(bar)
+        alerts = events(self.points[:self.index + 1], limit=6)
+        if len(alerts) > 5:
+            earlier = alerts.pop(0).first.key
+            bar.append(button("更早的事件", lambda _: self.jump_to(earlier)))
         if not alerts:
             self.events_box.append(label("暂未检测到超过阈值的记录", "caption"))
-        for alert in reversed(alerts[-5:]):
-            start, end = alert["first"], alert["last"]
-            seconds = (end.elapsed_ms - start.elapsed_ms + (start.window_ms or 0)) / 1000
-            def jump(_, key=start.key):
-                self.selected = key
-                self.show()
-            text = f"{stamp(start.wall_ms)}   {alert['title']}   ·   约 {seconds:.1f} 秒   ·   {alert['reading']}"
-            self.events_box.append(button(text, jump, alert["hint"]))
+            return
+        self.events_box.append(label("按发生时间倒序列出最多五项。峰值按该类事件的主要指标定位。"
+                                     "仅凭这些信号无法确认卡顿原因。", "caption", wrap=True))
+        for alert in reversed(alerts):
+            def jump(_, key=alert.peak.key):
+                self.jump_to(key)
+            when = stamp(alert.peak.wall_ms)
+            heading = f"{alert.title}   ·   {alert.assessment}   ·   {alert.duration}"
+            row = box(True, 3)
+            head = box()
+            head.append(label(heading, "section-title", hexpand=True, wrap=True))
+            head.append(button("查看峰值", jump, f"转到 {when} 的观测点"))
+            row.append(head)
+            row.append(label(f"{stamp(alert.first.wall_ms)} 起   ·   {when}   {alert.reading}", wrap=True))
+            details = f"{alert.related}。{alert.context}。"
+            if alert.missing:
+                details += f"缺测 {alert.missing}。"
+            details += f"建议{alert.hint}。"
+            info = label(details, "caption", wrap=True)
+            info.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            row.append(info)
+            self.events_box.append(row)
+
+    def jump_to(self, key):
+        self.selected = key
+        self.show()
 
     def draw(self, area, ctx, width, height):
         points = self.drawing
@@ -400,6 +428,7 @@ class TimelineView:
             ctx.line_to(width, y)
             ctx.stroke()
         values = [getattr(p, self.metric) for p in points]
+        low = min(0, min((v for v in values if v is not None), default=0))
         limit = 100 if METRICS[self.metric][1] == "%" else max(1, max((v or 0 for v in values), default=1) * 1.08)
         scale = (width - 2) / max(1, len(points)-1)
         positions = {p.key: 1 + i*scale for i, p in enumerate(points)}
@@ -410,7 +439,7 @@ class TimelineView:
             ctx.rectangle(left, 0, right-left, height)
             ctx.fill()
         def y_coord(value):
-            return height - 6 - (height - 12) * min(1, max(0, value / limit))
+            return height - 6 - (height - 12) * min(1, max(0, (value - low) / (limit - low)))
         ctx.set_source_rgb(*colour)
         ctx.set_line_width(2)
         ctx.set_line_join(1)

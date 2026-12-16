@@ -90,7 +90,10 @@ class Recorder:
             with closing(open_file(self.root, self.policy, create=True)) as archive:
                 info = archive.stats()
                 self.used = info["bytes"]
-                self.message = "长期记录中"
+                self.message = (
+                    "长期记录中 · 旧库不含温度、频率或换入量。请选择新目录记录这些指标。"
+                    if getattr(archive, "version", 2) == 1 else "长期记录中"
+                )
                 while not self.stop_event.is_set() or not self.queue.empty():
                     try:
                         point = self.queue.get(timeout=0.2)

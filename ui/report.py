@@ -10,7 +10,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from history import METRICS, TOP, select_peak
+from history import METRICS, SENSOR_METRICS, TOP, select_peak
 
 MEMBER_METRICS = {
     "cpu": ("cpu", "%"),
@@ -67,7 +67,7 @@ class Report:
         self.gaps = sum(bool(p.gap) for p in self.points)
         for field in self.metrics:
             peak = select_peak(self.points, field)
-            self.peaks[field] = {"wall_ms": peak.wall_ms, "value": getattr(peak, field)} if peak else None
+            self.peaks[field] = {"wall_ms": peak.measured_at(field), "value": getattr(peak, field)} if peak else None
             self.missing[field] = sum(safe_number(getattr(p, field)) is None for p in self.points)
         if self.include_members:
             for p in self.points:
@@ -118,6 +118,8 @@ class Report:
             "values": values,
             "missing": [k for k, v in values.items() if v is None],
         }
+        if SENSOR_METRICS.intersection(self.metrics):
+            row["sensor_ms"] = p.sensor_ms
         if self.include_members:
             row["members"] = self.members(p)
             row["coverage"] = "仅已记录成员" if row["members"] else "未保留或已退出"
@@ -139,7 +141,7 @@ class Report:
             yield f"{title}    {value}    缺测 {self.missing[field]} 次"
         if self.include_members:
             yield f"已记录成员 {len(self.aliases)} 个，覆盖 {self.member_samples} 个采样点"
-            yield f"仅含各榜单前 {TOP} 项与固定关注项。以下是各成员中的单项峰值，RSS 不相加。"
+            yield f"仅含各榜单前 {TOP} 项、固定关注项与已识别的 Gallery 样本。各成员单列峰值，RSS 不相加。"
             for field, unit in self.member_fields.items():
                 peak = self.member_peaks.get(field)
                 value = (
@@ -151,7 +153,8 @@ class Report:
                     field
                 ]
                 yield f"{name}    {value}"
-        yield "整机 CPU 不含空闲和 I/O 等待，进程按单核 100% 计算。结果已脱敏。"
+        timing = "硬件沿用最近一次读数，缺少探测时间时标记所在采样点。" if SENSOR_METRICS.intersection(self.metrics) else ""
+        yield "整机 CPU 不含空闲和 I/O 等待，进程按单核 100% 计算。结果已脱敏。" + timing
 
     def as_json(self):
         meta = {
@@ -183,7 +186,7 @@ class Report:
         writer = csv.writer(buf, lineterminator="\r\n")
         yield b"\xef\xbb\xbf"
         writer.writerow(
-            ("utc", "wall_ms", "window_ms", "source", "metric", "unit", "value", "status", "gap")
+            ("utc", "wall_ms", "window_ms", "source", "metric", "unit", "value", "status", "gap", "sensor_ms")
         )
         for point in self.points:
             row = self.sample(point)
@@ -205,6 +208,7 @@ class Report:
                             value,
                             "有效" if value is not None else "缺测",
                             row["gap"],
+                            row.get("sensor_ms") if field in SENSOR_METRICS else None,
                         )
                     )
             yield buf.getvalue().encode()

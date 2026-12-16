@@ -41,6 +41,19 @@ class ArchiveTests(unittest.TestCase):
             a.append(point(3))
         self.assertEqual([p.seq for p in a.page().points], [0, 1, 2])
 
+    def test_existing_v1_database_keeps_its_original_schema_and_payload_on_append(self):
+        a = self.storage()
+        a.db.execute("PRAGMA user_version=1")
+        v1 = Archive(a.db, a.policy)
+        enriched = dataclasses.replace(point(1), sensor_ms=123456, swap_in=4096, cpu_mhz=2000)
+        v1.append(enriched)
+        self.assertEqual(v1.scalar("PRAGMA user_version"), 1)
+        self.assertEqual(v1.scalar("SELECT data FROM samples"), encode(enriched, version=1))
+        self.assertEqual(v1.page().points, (point(1),))
+        other = self.storage()
+        other.append(enriched)
+        self.assertEqual(other.page().points, (enriched,))
+
     def test_wall_clock_jump_cannot_evict_a_whole_ring_or_extend_its_budget(self):
         a = self.storage(span=3, circular=True)
         a.append(point(0))

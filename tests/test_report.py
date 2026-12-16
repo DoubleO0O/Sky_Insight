@@ -26,6 +26,20 @@ def data():
 
 
 class ReportTests(unittest.TestCase):
+    def test_sensor_peak_time_and_unit_are_independent_of_the_display_tick(self):
+        p = data()[0]
+        at = p.wall_ms - 4000
+        first = replace(p, sensor_ms=at, cpu_mhz=1350, cpu_temp=-5.0)
+        doc = Report([first], ("cpu_mhz", "cpu_temp", "swap_in"))
+        report = json.loads(b"".join(doc.chunks("json")))
+        self.assertEqual(report["peaks"]["cpu_mhz"], {"value": 1350, "wall_ms": at})
+        self.assertEqual(report["samples"][0]["sensor_ms"], at)
+        self.assertEqual(report["samples"][0]["wall_ms"], p.wall_ms)
+        self.assertEqual(report["samples"][0]["missing"], ["swap_in"])
+        rows = list(csv.DictReader(io.StringIO(b"".join(doc.chunks("csv")).decode("utf-8-sig"))))
+        self.assertEqual([r["unit"] for r in rows], ["MHz", "°C", "B/s"])
+        self.assertEqual([r["sensor_ms"] for r in rows], [str(at), str(at), ""])
+
     def test_exact_range_metrics_roundtrip_and_missing_are_preserved(self):
         points = data()[1:]
         doc = Report(points, ("cpu", "net_up"))
