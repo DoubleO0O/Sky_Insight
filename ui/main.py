@@ -19,7 +19,7 @@ from model import ProcessTable, SORTS, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.1.0"
+VERSION = (HERE / "package-version").read_text().strip() if (HERE / "package-version").is_file() else "0.1.0"
 
 
 class Monitor(Gtk.Application):
@@ -34,6 +34,9 @@ class Monitor(Gtk.Application):
         self.window = None
         self.feed = None
         self.table = ProcessTable()
+        self.current_page = "tasks" if emergency else "overview"
+        self.bits = False
+        self.timeline = None
         self.dark = False
         self.provider = Gtk.CssProvider()
 
@@ -60,7 +63,7 @@ class Monitor(Gtk.Application):
         if self.emergency:
             self.search.grab_focus()
         try:
-            self.feed = Feed(self.receive)
+            self.feed = Feed(self.receive, emergency=self.emergency)
         except OSError:
             self.error("无法启动采集器，请检查安装是否完整")
 
@@ -93,7 +96,8 @@ class Monitor(Gtk.Application):
         choices = box(True, css="options")
         choices.append(label("数据口径", "muted"))
         for text, prop, enabled in [("CPU 按整机归一化", "normalized", False),
-                                    ("内存使用二进制单位", "binary", True)]:
+                                    ("内存使用二进制单位", "binary", True),
+                                    ("网络速率使用 bit/s", "bits", False)]:
             check = Gtk.CheckButton(label=text, active=enabled)
             check.connect("toggled", self.set_format, prop)
             choices.append(check)
@@ -113,12 +117,15 @@ class Monitor(Gtk.Application):
         self.grid.columns[index].set_visible(widget.get_active())
 
     def set_format(self, widget, prop):
-        setattr(self.table, prop, widget.get_active())
+        setattr(self if prop == "bits" else self.table, prop, widget.get_active())
         self.render()
 
     def layout(self):
         self.content = box(True, spacing=12, css="content")
-        self.window.set_child(self.content)
+        if self.emergency:
+            self.window.set_child(self.content)
+        else:
+            self.build_navigation()
         title = box(spacing=12)
         title.append(label("应急进程表" if self.emergency else "应用与进程", "title", hexpand=True))
         self.hold = button("暂停排序", self.hold_changed, "固定各行位置，继续刷新数值  Ctrl+L", toggle=True)
@@ -174,9 +181,82 @@ class Monitor(Gtk.Application):
         self.content.append(self.footer)
         self.selection_controls()
 
+    def build_navigation(self):
+        from history import METRICS, Timeline
+        from overview import Overview
+        from timeline_view import TimelineView
+        self.history_metrics = METRICS
+        self.timeline = Timeline()
+        self.overview = Overview(self)
+        self.history_page = TimelineView(self)
+        self.stack = Gtk.Stack(vexpand=True, hexpand=True, hhomogeneous=False, vhomogeneous=False)
+        self.nav = box(True, 5, "sidebar")
+        self.nav_buttons = {}
+        self.nav_labels = []
+        self.shell = box(spacing=0)
+        self.shell.append(self.nav)
+        self.shell.append(self.stack)
+        self.window.set_child(self.shell)
+        self.add_page("overview", "系统总览", "view-grid-symbolic", self.overview.widget)
+        self.add_page("tasks", "应用与进程", "view-list-symbolic", self.content)
+        self.add_page("history", "历史回溯", "document-open-recent-symbolic", self.history_page.widget)
+        self.nav.append(box(vexpand=True))
+        self.nav_time = label("本地采样", "caption", align=.5)
+        self.nav.append(self.nav_time)
+        self.nav_labels.append(self.nav_time)
+        self.nav_buttons["overview"].set_active(True)
+        self.window.connect("notify::default-width", self.resize_navigation)
+
+    def resize_navigation(self, *_):
+        if self.emergency:
+            return
+        narrow = 0 < self.window.get_width() < 980
+        for text in self.nav_labels:
+            text.set_visible(not narrow)
+
+    def add_page(self, name, text, icon, page):
+        self.stack.add_named(page, name)
+        item = Gtk.ToggleButton(tooltip_text=text)
+        if self.nav_buttons:
+            item.set_group(next(iter(self.nav_buttons.values())))
+        content = box(spacing=11)
+        content.append(Gtk.Image.new_from_icon_name(icon))
+        title = label(text)
+        self.nav_labels.append(title)
+        content.append(title)
+        item.set_child(content)
+        item.add_css_class("nav-item")
+        self.nav_buttons[name] = item
+        self.nav.append(item)
+        item.connect("toggled", lambda b: self.open_page(name) if b.get_active() else None)
+
+    def open_page(self, name):
+        if self.emergency:
+            return
+        if not self.nav_buttons[name].get_active():
+            self.nav_buttons[name].set_active(True)
+            return
+        self.current_page = name
+        self.stack.set_visible_child_name(name)
+        if name == "tasks":
+            self.render(reveal=True)
+        elif name == "history":
+            self.history_page.show()
+        elif name == "overview":
+            self.overview.show()
+        if hasattr(self, "controls"):
+            self.controls.update()
+
+    def focus_search(self):
+        self.open_page("tasks")
+        self.search.grab_focus()
+
     def shortcuts(self):
         callbacks = {
-            "<Control>f": lambda: self.search.grab_focus(),
+            "<Control>f": self.focus_search,
+            "<Control>1": lambda: self.open_page("overview"),
+            "<Control>2": lambda: self.open_page("tasks"),
+            "<Control>3": lambda: self.open_page("history"),
             "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
             "<Control>k": lambda: self.toggle_lock(None),
@@ -200,6 +280,8 @@ class Monitor(Gtk.Application):
         if self.feed:
             self.feed.close()
             self.feed = None
+        if self.timeline:
+            self.timeline.clear()
         self.window = None
         return False
 
@@ -224,10 +306,26 @@ class Monitor(Gtk.Application):
         if "error" in frame:
             self.error(frame["error"])
             return
-        if self.table.accept(frame):
-            self.render()
+        if self.timeline is not None:
+            self.timeline.append(frame, self.table.pins)
+        painted = self.table.accept(frame)
+        if self.current_page == "tasks":
+            if painted:
+                self.render()
+        else:
+            self.status.set_text(f"●  实时监控    {stamp(frame['wall_ms'])}")
+            self.status.remove_css_class("warning")
+            self.resize_navigation()
+            if self.current_page == "overview":
+                self.overview.show()
+            elif self.current_page == "history":
+                self.history_page.show()
 
     def render(self, reveal=False):
+        if self.current_page != "tasks":
+            if self.current_page == "overview":
+                self.overview.show()
+            return
         table, frame = self.table, self.table.frame
         if not frame:
             return

@@ -2,6 +2,8 @@
 pkgname=sky-insight
 pkgver=0.1.0.r0
 pkgrel=1
+# The optimized Cargo profile already strips symbols.
+options=('!debug')
 pkgdesc='Native system and process monitor for Linux desktops'
 arch=('x86_64')
 url='https://github.com/DoubleO0O/Sky_Insight'

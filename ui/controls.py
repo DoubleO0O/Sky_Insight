@@ -29,7 +29,7 @@ class ProcessControls:
         app, table = self.monitor, self.monitor.table
         row = table.selection()
         eligible = (row is not None and not row.get("exited") and table.selected in table.order
-                    and row["state"] not in ("Z", "X", "x") and not table.frozen and app.feed
+                    and app.current_page == "tasks" and row["state"] not in ("Z", "X", "x") and not table.frozen and app.feed
                     and not self.working and self.pending is None)
         self.menu.set_sensitive(bool(eligible))
 
@@ -39,7 +39,7 @@ class ProcessControls:
             return
         try:
             row = table.selection()
-            if table.frozen or row is None or table.selected not in table.live or not app.feed:
+            if app.current_page != "tasks" or table.frozen or row is None or table.selected not in table.live or not app.feed:
                 raise Refused("仅可在实时列表中操作当前进程")
             target = Target.from_row(table.frame, row)
             self.pending = PendingAction(target, action, (app.feed.child.pid,))

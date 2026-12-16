@@ -49,3 +49,20 @@ headerbar { background: @surface; color: @text; border-bottom: 1px solid @line; 
 .selection { padding: 8px 13px; }
 popover contents { background-color: @surface; color: @text; }
 popover .options { padding: 10px; }
+.sidebar { padding: 16px 10px; background: @surface; border-right: 1px solid @line; }
+.insight .sidebar button.nav-item:not(.titlebutton):not(.flat) {
+  min-height: 34px; padding: 4px 12px; border: none; background: transparent;
+  font-weight: 550; color: @muted;
+}
+.insight .sidebar button.nav-item:not(.titlebutton):not(.flat):hover {
+  background: alpha(@accent, .07); color: @accent;
+}
+.insight .sidebar button.nav-item:not(.titlebutton):not(.flat):checked {
+  background: @tint; color: @accent; font-weight: 700;
+}
+.insight flowboxchild { padding: 2px; border-radius: 12px; }
+.insight flowboxchild:hover .metric { border-color: @accent; }
+.history-panel { padding: 14px 16px; }
+.section-title { font-weight: 750; font-size: 15px; }
+.insight scale highlight { background: @accent; }
+.insight scale trough { border: 0; background: @line; }
