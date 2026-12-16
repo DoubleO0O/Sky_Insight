@@ -1,0 +1,337 @@
+"""Read-only sensor backend. Run out-of-process so slow drivers cannot block GTK."""
+
+import csv
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VENDORS = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
+MODES = ("eco", "balanced", "full", "off")
+PCI = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
+
+
+def text(path):
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            return handle.read(16384).strip()
+    except (OSError, ValueError):
+        return None
+
+
+def number(path, divisor=1):
+    value = text(path)
+    try:
+        result = int(value) / divisor
+        return result if math.isfinite(result) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def temperature(directory):
+    for path in sorted(directory.glob("hwmon/hwmon*/temp1_input")):
+        v = number(path, 1000)
+        if v is not None:
+            return v
+    return None
+
+
+def vendor_query(address):
+    """Only called after full monitoring is explicitly selected."""
+    if not PCI.fullmatch(address) or not Path("/usr/bin/nvidia-smi").is_file():
+        return {}
+    keys = ("busy", "dedicated_used", "dedicated_total", "frequency", "temperature", "watts")
+    fields = "utilization.gpu,memory.used,memory.total,clocks.current.graphics,temperature.gpu,power.draw"
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/nvidia-smi",
+                "-i",
+                address,
+                "--query-gpu=" + fields,
+                "--format=csv,noheader,nounits",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=1.15,
+            text=True,
+            env={"LC_ALL": "C", "PATH": "/usr/bin"},
+        )
+        values = next(csv.reader(proc.stdout.splitlines()))
+    except (subprocess.SubprocessError, OSError, UnicodeError, StopIteration, csv.Error):
+        return {"error": "厂商接口返回失败或超时"}
+    row = {}
+    for key, value in zip(keys, values):
+        try:
+            result = float(value.strip())
+            if math.isfinite(result):
+                row[key] = result * 1024**2 if key.startswith("dedicated_") else result
+        except ValueError:
+            continue
+    return row
+
+
+def gpus(root, mode):
+    if mode == "off":
+        return []
+    devices = []
+    for card in sorted((root / "class/drm").glob("card[0-9]*")):
+        if not re.fullmatch(r"card[0-9]+", card.name):
+            continue
+        device = card / "device"
+        address = os.path.basename(os.path.realpath(device))
+        state = text(device / "power/runtime_status")
+        label = {
+            "active": "活动",
+            "suspended": "休眠",
+            "suspending": "正在休眠",
+            "resuming": "正在唤醒",
+            "unsupported": "电源状态不支持",
+        }.get(state, "未知")
+        vendor = VENDORS.get(text(device / "vendor"), "图形设备")
+        entry = {
+            "card": card.name,
+            "vendor": vendor,
+            "state": label,
+            "pci": address if PCI.fullmatch(address) else None,
+        }
+        devices.append(entry)
+        if mode == "eco" or (mode != "full" and state != "active"):
+            continue
+        if vendor == "NVIDIA":
+            if mode == "full":
+                entry.update(vendor_query(address))
+            else:
+                entry["note"] = "完整监控才会加载厂商接口"
+            continue
+        if vendor not in ("AMD", "Intel"):
+            entry["note"] = "驱动未提供已知的计数器"
+            continue
+        busy = number(device / "gpu_busy_percent")
+        entry.update(
+            busy=busy if busy is not None and 0 <= busy <= 100 else None,
+            dedicated_used=number(device / "mem_info_vram_used"),
+            dedicated_total=number(device / "mem_info_vram_total"),
+            shared_used=number(device / "mem_info_gtt_used"),
+            shared_total=number(device / "mem_info_gtt_total"),
+            temperature=temperature(device),
+        )
+        paths = [
+            card / "gt_cur_freq_mhz",
+            card / "gt/gt0/rps_cur_freq_mhz",
+            device / "tile0/gt0/freq0/cur_freq",
+        ]
+        entry["frequency"] = next((v for path in paths if (v := number(path)) is not None), None)
+        for path in device.glob("hwmon/hwmon*"):
+            entry["watts"] = number(path / "power1_average", 1_000_000)
+            if entry["watts"] is None:
+                entry["watts"] = number(path / "power1_input", 1_000_000)
+            if entry["frequency"] is None:
+                entry["frequency"] = number(path / "freq1_input", 1_000_000)
+    return devices
+
+
+def power(root):
+    values = []
+    for node in sorted((root / "class/power_supply").glob("*")):
+        kind = text(node / "type")
+        entry = {"name": node.name, "type": kind, "online": number(node / "online")}
+        if kind == "Battery":
+            health = None
+            for prefix in ("energy", "charge"):
+                full, design = number(node / (prefix + "_full")), number(node / (prefix + "_full_design"))
+                if full is not None and design and design > 0:
+                    health = 100 * full / design
+                    break
+            watts = number(node / "power_now", 1_000_000)
+            if watts is None:
+                current, voltage = (
+                    number(node / "current_now", 1_000_000),
+                    number(node / "voltage_now", 1_000_000),
+                )
+                if current is not None and voltage is not None:
+                    watts = current * voltage
+            entry.update(
+                capacity=number(node / "capacity"), status=text(node / "status"), health=health, watts=watts
+            )
+        values.append(entry)
+    return values
+
+
+def sensors(root, mode):
+    values = []
+    for node in sorted((root / "class/hwmon").glob("hwmon*")):
+        parent = node / "device"
+        kind = text(parent / "class")
+        # Skip all graphics chips here, including when graphics probing is off.
+        # Their dedicated path applies the power policy before touching telemetry.
+        if kind and kind.startswith("0x03"):
+            continue
+        if mode != "full" and text(parent / "power/runtime_status") in ("suspended", "suspending"):
+            continue
+        driver = text(node / "name") or node.name
+        if driver.lower() in ("amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"):
+            continue
+        for key, unit, divisor in (("temp", "°C", 1000), ("fan", "RPM", 1), ("power", "W", 1e6)):
+            for file in sorted(node.glob(key + "[0-9]*_input")):
+                prefix = file.name.removesuffix("_input")
+                name = text(node / (prefix + "_label")) or prefix
+                result = number(file, divisor)
+                if number(node / (prefix + "_fault")) == 1:
+                    result = None
+                values.append({"chip": driver, "name": name, "unit": unit, "value": result})
+    return values
+
+
+def mount_name(value):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), value)
+
+
+def mount_points():
+    result = []
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as info:
+            for line in info:
+                head, sep, tail = line.partition(" - ")
+                fields, fstype = head.split(), tail.split()
+                if (
+                    not sep
+                    or len(fields) < 5
+                    or not fstype
+                    or fstype[0]
+                    not in ("ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "vfat", "exfat", "ntfs3", "zfs")
+                ):
+                    continue
+                where = mount_name(fields[4])
+                item = {"device": fields[2], "mount": where, "type": fstype[0]}
+                try:
+                    st = os.statvfs(where)
+                    item.update(capacity=st.f_frsize * st.f_blocks, available=st.f_frsize * st.f_bavail)
+                except OSError:
+                    item["error"] = "容量不可读"
+                result.append(item)
+                if len(result) >= 256:
+                    break
+    except OSError:
+        pass
+    return result
+
+
+def frequencies(root):
+    result = {}
+    for path in (root / "devices/system/cpu").glob("cpu[0-9]*/cpufreq/scaling_cur_freq"):
+        result[path.parent.parent.name] = number(path, 1000)
+    # A machine can expose cpufreq policies for only some online cores.
+    try:
+        with open("/proc/cpuinfo", encoding="ascii", errors="replace") as info:
+            key = None
+            for line in info:
+                tag, _, value = line.partition(":")
+                if tag.strip() == "processor":
+                    key = "cpu" + value.strip() if value.strip().isdigit() else None
+                elif tag.strip() == "cpu MHz" and key and result.get(key) is None:
+                    try:
+                        mhz = float(value.strip())
+                        if math.isfinite(mhz) and mhz >= 0:
+                            result[key] = mhz
+                    except ValueError:
+                        continue
+    except OSError:
+        pass
+    return result
+
+
+def drm_record(content):
+    """Parse only kernel-provided driver counters, never command lines or paths."""
+    fields = dict(line.split(":", 1) for line in content.splitlines() if ":" in line)
+    client = fields.get("drm-client-id", "").strip()
+    device = fields.get("drm-pdev", "").strip()
+    if not client.isdecimal() or not PCI.fullmatch(device):
+        return None
+    row = {"device": device, "client": int(client), "engines": {}, "memory": {}, "capacity": {}}
+    units = {"B": 1, "KiB": 1024, "MiB": 1048576}
+    for field, data in fields.items():
+        parts = data.split()
+        if not parts or len(parts) > 2 or not parts[0].isdecimal():
+            continue
+        value = int(parts[0])
+        unit = parts[1] if len(parts) == 2 else "B"
+        if field.startswith("drm-engine-capacity-") and len(parts) == 1 and value:
+            row["capacity"][field.removeprefix("drm-engine-capacity-")] = value
+        elif field.startswith("drm-engine-") and unit == "ns":
+            row["engines"][field.removeprefix("drm-engine-")] = value
+        elif field.startswith("drm-resident-") and unit in units:
+            row["memory"][field.removeprefix("drm-resident-")] = value * units[unit]
+        elif field.startswith("drm-memory-") and unit in units:
+            row["memory"].setdefault(field.removeprefix("drm-memory-"), value * units[unit])
+    return row
+
+
+def clients():
+    entries = {}
+    count = 0
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            stat = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+            start = int(stat[19])
+            for fd in (proc / "fd").iterdir():
+                count += 1
+                if count > 16384:
+                    return list(entries.values()), True
+                try:
+                    if not os.readlink(fd).startswith("/dev/dri/"):
+                        continue
+                    data = drm_record(text(proc / "fdinfo" / fd.name) or "")
+                    if not data:
+                        continue
+                    check = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+                    if int(check[19]) != start:
+                        break
+                    row = entries.setdefault((data["device"], data["client"]), {**data, "owners": []})
+                    identity = (int(proc.name), start)
+                    if identity not in row["owners"]:
+                        row["owners"].append(identity)
+                except (OSError, IndexError, ValueError):
+                    continue
+        except (OSError, IndexError, ValueError):
+            continue
+    return list(entries.values()), False
+
+
+def sample(mode):
+    if mode not in MODES:
+        raise ValueError("unknown monitoring mode")
+    root = Path("/sys")
+    cards = gpus(root, mode)
+    values = [card["busy"] for card in cards if card.get("busy") is not None]
+    if mode == "off":
+        state = "GPU 监控已关闭"
+    elif cards:
+        state = "  ·  ".join(c["vendor"] + " " + c["state"] for c in cards[:2])
+    else:
+        state = "未检测到可见显卡"
+    drm, truncated = clients() if mode == "full" and cards else ([], False)
+    return {
+        "mode": mode,
+        "time": time.monotonic(),
+        "wall_ms": int(time.time() * 1000),
+        "cards": cards,
+        "gpu_busy": max(values, default=None),
+        "gpu_state": state,
+        "clients": drm,
+        "truncated": truncated,
+        "power": power(root),
+        "sensors": sensors(root, mode),
+        "mounts": mount_points(),
+        "frequencies": frequencies(root),
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(sample(sys.argv[1]), allow_nan=False))

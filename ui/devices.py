@@ -1,0 +1,178 @@
+"""Human-readable metrics derived from the current system and hardware samples."""
+
+from model import percent, size, stamp
+
+LAYERS = {"device": "整盘", "partition": "分区", "mapped": "映射", "virtual": "虚拟", "unknown": "未知"}
+POWER_STATES = {"Charging": "充电", "Discharging": "放电", "Not charging": "未充电", "Full": "已充满"}
+
+
+def quantity(value, unit, decimals=1):
+    return "—" if value is None else f"{value:.{decimals}f} {unit}"
+
+
+def speed(value, binary=True, bits=False):
+    if value is None:
+        return "—"
+    if bits:
+        return size(value * 8, False).replace("B", "bit") + "/s"
+    return size(value, binary) + "/s"
+
+
+def processor(frame, binary):
+    system = frame.get("system") or {}
+    load = system.get("load")
+    mem = frame.get("memory") or {}
+
+    def memory(key):
+        return size(mem.get(key), binary)
+
+    yield (
+        "处理器",
+        [
+            ("整机忙碌", percent((frame.get("cpu") or {}).get("busy")), "不计空闲和 I/O 等待时间"),
+            ("平均负载", "  /  ".join(f"{v:.2f}" for v in load) if load else "—", "过去 1、5、15 分钟"),
+            ("I/O 等待", percent((frame.get("cpu") or {}).get("iowait")), "统计口径为内核记账时间占比"),
+        ],
+    )
+    yield (
+        "内存与交换",
+        [
+            ("已用 / 总量", f"{memory('used')}  /  {memory('total')}", "已用 = 总量 − 可用量"),
+            ("可用", memory("available"), "内核估计可供新应用使用的内存"),
+            ("缓存", memory("cache"), "可回收部分可能已计入可用量"),
+            ("交换分区", f"{memory('swap_used')}  /  {memory('swap_total')}", "已用 / 总量"),
+            (
+                "换入 / 换出",
+                f"{speed(system.get('swap_in_bps'), binary)}  /  {speed(system.get('swap_out_bps'), binary)}",
+                "内核换页计数的区间差值",
+            ),
+        ],
+    )
+
+
+def graphics(hw, binary, processes):
+    by_owner = {(p["pid"], p["start"]): p["name"] for p in processes}
+    for dev in hw.get("cards", ()):
+        name = "   ·   ".join(str(s) for s in (dev["vendor"], dev["card"], dev.get("pci")) if s)
+
+        def memory_pair(region, dev=dev):
+            return " / ".join(size(dev.get(f"{region}_{key}"), binary) for key in ("used", "total"))
+
+        rows = [
+            ("电源状态", dev["state"], dev.get("error") or dev.get("note") or "来自内核运行时电源管理"),
+            ("GPU 忙碌", percent(dev.get("busy")), "驱动提供的设备利用率"),
+            ("专用显存", memory_pair("dedicated"), "已用 / 总量"),
+            ("共享区域", memory_pair("shared"), "GTT 已用 / 总量，不代表独占物理内存"),
+            ("频率", quantity(dev.get("frequency"), "MHz", 0), "当前可用的图形时钟"),
+            ("温度", quantity(dev.get("temperature"), "°C"), "驱动温度传感器"),
+            ("功率", quantity(dev.get("watts"), "W"), "硬件监控或厂商读数"),
+        ]
+        yield name, rows
+        clients = []
+        for client in hw.get("clients", ()):
+            if client["device"] != dev.get("pci"):
+                continue
+            names = [
+                f"{by_owner.get((pid, start), '已退出或不可见')} · {pid}" for pid, start in client["owners"]
+            ]
+            owner = "、".join(names)
+            if len(names) > 1:
+                owner = "共享  " + owner
+            engines = []
+            for key in client["engines"]:
+                capacity = client.get("capacity", {}).get(key, 1)
+                engines.append(f"{key} ×{capacity}  {percent(client.get('usage', {}).get(key))}")
+            ram = "   ".join(
+                f"{region} {size(amount, binary)}" for region, amount in client["memory"].items()
+            )
+            clients.append((owner, "   ".join(engines) or "引擎计数不可用", ram or "无驻留统计"))
+        if clients:
+            yield "DRM 客户端  ·  单引擎 100%，共享对象只列一次", clients
+    if hw.get("truncated"):
+        yield "覆盖范围", [("文件描述符", "部分结果", "本次读取达到上限，未扫描所有客户端")]
+
+
+def storage(system, hw, binary):
+    disks = list(system.get("disks", {}).values())
+    names = {f"{d['major']}:{d['minor']}": d["name"] for d in disks}
+    for layer, title in LAYERS.items():
+        rows = []
+        for item in disks:
+            if item["layer"] != layer:
+                continue
+            read = speed(item.get("read_bps"), binary)
+            write = speed(item.get("write_bps"), binary)
+            iops = quantity(item.get("iops"), "IOPS")
+            latency = quantity(item.get("latency_ms"), "ms", 2)
+            busy = percent(item.get("busy"))
+            rows.append(
+                (item["name"], f"读 {read}    写 {write}", f"{iops}    平均 {latency}    忙碌 {busy}")
+            )
+        if rows:
+            yield title, rows
+    mounts = []
+    for m in hw.get("mounts", ()):
+        dev = names.get(m["device"], m["device"])
+        mounts.append(
+            (
+                m["mount"],
+                f"{dev}   ·   {m['type']}",
+                m.get("error")
+                or f"可用 {size(m.get('available'), binary)} / {size(m.get('capacity'), binary)}",
+            )
+        )
+    if mounts:
+        yield "本地挂载点  ·  容量受文件系统保留空间影响", mounts
+
+
+def network(system, binary, bits):
+    for physical, title in [(True, "设备接口"), (False, "回环与虚拟接口")]:
+        rows = []
+        for row in system.get("interfaces", {}).values():
+            if row["physical"] != physical:
+                continue
+            rx = speed(row.get("rx_bps"), binary, bits)
+            tx = speed(row.get("tx_bps"), binary, bits)
+            rows.append(
+                (
+                    row["name"],
+                    f"收 {rx}    发 {tx}",
+                    f"累计收 {size(row['rx'], binary)}   发 {size(row['tx'], binary)}",
+                )
+            )
+        if rows:
+            yield title, rows
+
+
+def sensors(hw):
+    for d in hw.get("power", ()):
+        if d["type"] == "Battery":
+            yield (
+                d["name"],
+                [
+                    ("电量", percent(d.get("capacity")), POWER_STATES.get(d.get("status"), "未知")),
+                    ("健康度", percent(d.get("health")), "实际充满容量 / 设计容量"),
+                    ("当前功率", quantity(d.get("watts"), "W", 2), "电池侧读数，正负方向由驱动定义"),
+                ],
+            )
+        else:
+            online = {0: "未接入", 1: "已接入"}.get(d["online"], "未知")
+            yield "外部供电", [(d["name"], online, d["type"] or "未知类型")]
+    rows = []
+    for s in hw.get("sensors", ()):
+        reading = quantity(s["value"], s["unit"], 0 if s["unit"] == "RPM" else 1)
+        rows.append(
+            (s["name"], reading, s["chip"] if s["value"] is not None else s["chip"] + " · 传感器不可用")
+        )
+    if rows:
+        yield "温度、风扇与功率", rows
+
+
+def freshness(hw):
+    if hw.get("stale"):
+        return "传感器读数已过期"
+    if hw.get("error"):
+        return hw["error"]
+    if hw.get("wall_ms"):
+        return "传感器更新于 " + stamp(hw["wall_ms"])
+    return "正在读取传感器…"

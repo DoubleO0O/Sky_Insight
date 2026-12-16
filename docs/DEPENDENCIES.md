@@ -36,5 +36,7 @@
 
 - [Linux procfs](https://docs.kernel.org/filesystems/proc.html) 和 [进程 stat 字段](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
 - [压力停顿指标 PSI](https://docs.kernel.org/accounting/psi.html) 与 [pidfd_open](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)
+- [内核 DRM 客户端统计](https://docs.kernel.org/gpu/drm-usage-stats.html)、[硬件监控](https://docs.kernel.org/hwmon/sysfs-interface.html)、[电源类接口](https://docs.kernel.org/power/power_supply_class.html)
+- [AMD 设备计数器](https://docs.kernel.org/gpu/amdgpu/driver-misc.html) 和 [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/)。后者按需调用已安装的程序，不随包分发。
 - [GTK ColumnView](https://docs.gtk.org/gtk4/class.ColumnView.html) 及 [PyGObject 安装说明](https://pygobject.gnome.org/getting_started.html)
 - [Arch PKGBUILD](https://man.archlinux.org/man/PKGBUILD.5.en) 与 [Arch 官方包](https://archlinux.org/packages/)

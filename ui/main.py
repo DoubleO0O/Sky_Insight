@@ -37,6 +37,7 @@ class Monitor(Gtk.Application):
         self.current_page = "tasks" if emergency else "overview"
         self.bits = False
         self.timeline = None
+        self.probe = None
         self.dark = False
         self.provider = Gtk.CssProvider()
 
@@ -64,6 +65,9 @@ class Monitor(Gtk.Application):
             self.search.grab_focus()
         try:
             self.feed = Feed(self.receive, emergency=self.emergency)
+            if not self.emergency:
+                from probe import Probe
+                self.probe = Probe()
         except OSError:
             self.error("无法启动采集器，请检查安装是否完整")
 
@@ -182,6 +186,7 @@ class Monitor(Gtk.Application):
         self.selection_controls()
 
     def build_navigation(self):
+        from device_view import DeviceView
         from history import METRICS, Timeline
         from overview import Overview
         from timeline_view import TimelineView
@@ -189,6 +194,7 @@ class Monitor(Gtk.Application):
         self.timeline = Timeline()
         self.overview = Overview(self)
         self.history_page = TimelineView(self)
+        self.devices = DeviceView(self)
         self.stack = Gtk.Stack(vexpand=True, hexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.nav = box(True, 5, "sidebar")
         self.nav_buttons = {}
@@ -200,6 +206,7 @@ class Monitor(Gtk.Application):
         self.add_page("overview", "系统总览", "view-grid-symbolic", self.overview.widget)
         self.add_page("tasks", "应用与进程", "view-list-symbolic", self.content)
         self.add_page("history", "历史回溯", "document-open-recent-symbolic", self.history_page.widget)
+        self.add_page("devices", "硬件与网络", "computer-symbolic", self.devices.widget)
         self.nav.append(box(vexpand=True))
         self.nav_time = label("本地采样", "caption", align=.5)
         self.nav.append(self.nav_time)
@@ -244,6 +251,8 @@ class Monitor(Gtk.Application):
             self.history_page.show()
         elif name == "overview":
             self.overview.show()
+        elif name == "devices":
+            self.devices.show()
         if hasattr(self, "controls"):
             self.controls.update()
 
@@ -257,6 +266,7 @@ class Monitor(Gtk.Application):
             "<Control>1": lambda: self.open_page("overview"),
             "<Control>2": lambda: self.open_page("tasks"),
             "<Control>3": lambda: self.open_page("history"),
+            "<Control>4": lambda: self.open_page("devices"),
             "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
             "<Control>k": lambda: self.toggle_lock(None),
@@ -274,6 +284,9 @@ class Monitor(Gtk.Application):
 
     def on_close(self, *args):
         self.controls.close()
+        if self.probe:
+            self.probe.close()
+            self.probe = None
         if self.notice_source:
             GLib.source_remove(self.notice_source)
             self.notice_source = None
@@ -306,6 +319,8 @@ class Monitor(Gtk.Application):
         if "error" in frame:
             self.error(frame["error"])
             return
+        if self.probe:
+            frame["hardware"] = self.probe.snapshot()
         if self.timeline is not None:
             self.timeline.append(frame, self.table.pins)
         painted = self.table.accept(frame)
@@ -320,11 +335,15 @@ class Monitor(Gtk.Application):
                 self.overview.show()
             elif self.current_page == "history":
                 self.history_page.show()
+            elif self.current_page == "devices":
+                self.devices.show()
 
     def render(self, reveal=False):
         if self.current_page != "tasks":
             if self.current_page == "overview":
                 self.overview.show()
+            elif self.current_page == "devices":
+                self.devices.show()
             return
         table, frame = self.table, self.table.frame
         if not frame:

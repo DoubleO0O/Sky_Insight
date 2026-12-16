@@ -1,6 +1,7 @@
 """An at-a-glance view built from the exact same stream as the live table."""
 from gi.repository import Gtk, Pango
 
+from devices import speed
 from history import evidence
 from model import percent, size, stamp
 from widgets import Metric, box, button, label
@@ -10,14 +11,6 @@ COLOURS = {
     "disk_write": (0.82, 0.42, 0.13), "net_down": (0.37, 0.30, 0.78),
     "gpu": (0.08, 0.54, 0.66), "cpu_psi": (0.80, 0.29, 0.40),
 }
-
-
-def speed(value, binary=True, bits=False):
-    if value is None:
-        return "—"
-    if bits:
-        return size(value * 8, False).replace("B", "bit") + "/s"
-    return size(value, binary) + "/s"
 
 
 class Overview:

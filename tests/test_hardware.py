@@ -1,0 +1,109 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+import hardware
+
+
+class HardwareTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.card = self.root / "class/drm/card0/device"
+        self.card.mkdir(parents=True)
+
+    def put(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(text))
+
+    def test_sleeping_nvidia_never_starts_a_vendor_probe_in_default_modes(self):
+        self.put(self.card / "vendor", "0x10de")
+        self.put(self.card / "power/runtime_status", "suspended")
+        with patch.object(hardware, "vendor_query", side_effect=AssertionError("would wake")):
+            for mode in ("eco", "balanced"):
+                card = hardware.gpus(self.root, mode)[0]
+                self.assertEqual(card["state"], "休眠")
+                self.assertIsNone(card.get("busy"))
+
+    def test_unknown_runtime_state_defers_telemetry(self):
+        self.put(self.card / "vendor", "0x1002")
+        self.put(self.card / "gpu_busy_percent", "75")
+        self.assertIsNone(hardware.gpus(self.root, "balanced")[0].get("busy"))
+
+    def test_gpu_disabled_does_not_traverse_devices(self):
+        with patch("hardware.Path.glob", side_effect=AssertionError("unexpected access")):
+            self.assertEqual(hardware.gpus(self.root, "off"), [])
+
+    def test_amd_active_status_allows_supported_counters(self):
+        self.put(self.card / "vendor", "0x1002")
+        self.put(self.card / "power/runtime_status", "active")
+        self.put(self.card / "gpu_busy_percent", "0")
+        self.put(self.card / "mem_info_vram_used", "2048")
+        entry = hardware.gpus(self.root, "balanced")[0]
+        self.assertEqual((entry["busy"], entry["dedicated_used"]), (0, 2048))
+
+    def test_fallback_preserves_noncontiguous_core_ids_after_long_records(self):
+        from unittest.mock import mock_open
+
+        records = (
+            "processor : 1\ncpu MHz : 800.0\n"
+            + "flags : "
+            + "x" * 20000
+            + "\nprocessor : 23\ncpu MHz : 1200.0\n"
+        )
+        with patch("builtins.open", mock_open(read_data=records)):
+            self.assertEqual(hardware.frequencies(self.root), {"cpu1": 800, "cpu23": 1200})
+
+    def test_battery_does_not_mix_energy_and_charge(self):
+        battery = self.root / "class/power_supply/BAT0"
+        self.put(battery / "type", "Battery")
+        self.put(battery / "energy_full", 42000)
+        self.put(battery / "charge_full_design", 50000)
+        self.assertIsNone(hardware.power(self.root)[0]["health"])
+        self.put(battery / "energy_full_design", 60000)
+        self.put(battery / "current_now", 2_000_000)
+        self.put(battery / "voltage_now", 12_000_000)
+        self.assertEqual(hardware.power(self.root)[0]["health"], 70)
+        self.assertEqual(hardware.power(self.root)[0]["watts"], 24)
+
+    def test_sensor_units_do_not_turn_unreadable_into_zero(self):
+        chip = self.root / "class/hwmon/hwmon1"
+        self.put(chip / "name", "coretemp")
+        self.put(chip / "temp1_input", "34500")
+        self.put(chip / "fan1_input", "invalid")
+        data = hardware.sensors(self.root, "balanced")
+        self.assertEqual(next(row for row in data if row["unit"] == "°C")["value"], 34.5)
+        self.assertIsNone(next(row for row in data if row["unit"] == "RPM")["value"])
+
+    def test_drm_units_and_identity(self):
+        data = hardware.drm_record(
+            "drm-driver: i915\ndrm-pdev: 0000:00:02.0\ndrm-client-id: 23\n"
+            "drm-engine-render: 123 ns\ndrm-memory-system: 100 KiB\n"
+        )
+        self.assertEqual(data["engines"]["render"], 123)
+        self.assertEqual(data["memory"]["system"], 102400)
+        self.assertIsNone(hardware.drm_record("drm-driver: i915\n"))
+
+    def test_standard_drm_resident_regions_override_legacy_aliases(self):
+        entry = hardware.drm_record(
+            "drm-pdev: 0000:01:00.0\ndrm-client-id: 2\n"
+            "drm-resident-vram: 1024 KiB\ndrm-memory-vram: 12 MiB\n"
+            "drm-resident-system: 1024\ndrm-engine-capacity-copy: 4\n"
+        )
+        self.assertEqual(entry["memory"], {"vram": 1048576, "system": 1024})
+        self.assertEqual(entry["capacity"], {"copy": 4})
+
+    def test_missing_sysfs_cpu_uses_individual_proc_fallback(self):
+        from unittest.mock import mock_open
+
+        self.put(self.root / "devices/system/cpu/cpu1/cpufreq/scaling_cur_freq", "1300500")
+        records = "processor : 1\ncpu MHz : 800.0\nprocessor : 3\ncpu MHz : 1500.0\n"
+        with patch("builtins.open", mock_open(read_data=records)):
+            self.assertEqual(hardware.frequencies(self.root), {"cpu1": 1300.5, "cpu3": 1500})
+
+    def test_mount_escape_only_decodes_octal_kernel_escapes(self):
+        self.assertEqual(hardware.mount_name(r"/one\040two\134x"), "/one two\\x")

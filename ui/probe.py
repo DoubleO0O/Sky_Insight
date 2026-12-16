@@ -1,0 +1,138 @@
+"""One cancellable, rate-limited hardware probe shared by all normal views."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from threading import Event, Lock, Thread
+
+INTERVAL = {"eco": 30, "balanced": 10, "full": 3, "off": 20}
+
+
+def current(last, mode, now):
+    if not last or mode != last.get("mode"):
+        state = "GPU 监控已关闭" if mode == "off" else "等待读取设备状态"
+        return {"mode": mode, "gpu_state": state}
+    age = now - last["time"]
+    if age < 0 or age > INTERVAL[mode] * 1.6 + 2:
+        return {"mode": mode, "time": last["time"], "gpu_state": "读数已过期", "stale": True}
+    return last
+
+
+def client_rates(previous, result):
+    """Per engine class, one fully occupied engine contributes 100%."""
+    elapsed = result["time"] - previous.get("time", result["time"])
+    old = {(r["device"], r["client"]): r for r in previous.get("clients", ())}
+    for row in result.get("clients", ()):
+        row["usage"] = {}
+        other = old.get((row["device"], row["client"]))
+        if not other or elapsed <= 0 or not any(o in other["owners"] for o in row["owners"]):
+            continue
+        for engine, value in row["engines"].items():
+            baseline = other["engines"].get(engine)
+            if baseline is not None and value < baseline:
+                # DRM counters can transiently decrease. Retain their high water
+                # mark so the recovery does not bill the same busy time twice.
+                row["engines"][engine] = baseline
+            elif baseline is not None:
+                row["usage"][engine] = (value - baseline) / (elapsed * 10_000_000)
+
+
+class Probe:
+    """No GTK references. A single worker owns and reaps each helper process."""
+
+    def __init__(self, mode="balanced", *, command=None, timeout=2.6, notify=None):
+        self.command = command or [sys.executable, "-I", "-B", str(Path(__file__).with_name("hardware.py"))]
+        self.timeout = timeout
+        self.notify = notify
+        self.lock = Lock()
+        self.wake = Event()
+        self.started = Event()
+        self.closed = False
+        self.mode = mode
+        self.generation = 0
+        self.last = {}
+        self.child = None
+        self.worker = Thread(target=self._work, name="sky-hardware", daemon=True)
+        self.worker.start()
+
+    def snapshot(self):
+        with self.lock:
+            return current(self.last, self.mode, time.monotonic())
+
+    def configure(self, mode):
+        if mode not in INTERVAL:
+            raise ValueError("unknown probe policy")
+        with self.lock:
+            if mode != self.mode:
+                self.mode = mode
+                self.generation += 1
+                self.last = {}
+                self.wake.set()
+
+    def _run(self, mode):
+        with subprocess.Popen(
+            [*self.command, mode],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as child:
+            self.child = child
+            self.started.set()
+            deadline = time.monotonic() + self.timeout
+            while True:
+                if self.wake.is_set() or time.monotonic() >= deadline:
+                    # The unreaped session leader pins this process group. Include
+                    # vendor utilities spawned by this helper, never observed tasks.
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    child.communicate()
+                    raise TimeoutError
+                try:
+                    data, _ = child.communicate(timeout=0.12)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if child.returncode or len(data) > 8 * 1024 * 1024:
+                raise ValueError("invalid hardware response")
+            result = json.loads(data)
+            if not isinstance(result, dict) or result.get("mode") != mode or "time" not in result:
+                raise ValueError("unexpected hardware protocol")
+            return result
+
+    def _work(self):
+        while True:
+            with self.lock:
+                if self.closed:
+                    return
+                self.wake.clear()
+                mode, generation = self.mode, self.generation
+                previous = self.last
+            started = time.monotonic()
+            try:
+                result = self._run(mode)
+                client_rates(previous, result)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                error = "探测超时" if isinstance(exc, TimeoutError) else "设备读取失败"
+                result = {"mode": mode, "time": time.monotonic(), "gpu_state": error, "error": error}
+            finally:
+                self.child = None
+            with self.lock:
+                if self.closed or generation != self.generation:
+                    continue
+                self.last = result
+            if self.notify:
+                self.notify()
+            self.wake.wait(max(0.1, started + INTERVAL[mode] - time.monotonic()))
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.wake.set()
+        self.worker.join(timeout=1)

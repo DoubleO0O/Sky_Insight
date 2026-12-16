@@ -60,6 +60,10 @@ def steps():
             break
         yield 100
     check(app.window and app.table.frame, "native window has live procfs data")
+    if emergency:
+        check(app.probe is None, "no hardware probing during emergency startup")
+    else:
+        check(app.probe is not None, "normal process table shares a hardware probe")
     xdo("search", "--onlyvisible", "--name", "Sky Insight", "windowfocus", "--sync")
     yield 150
     key("ctrl+f")
@@ -123,6 +127,20 @@ def steps():
     key("BackSpace")
     yield 300
     check(len(app.table.live) > 1 and all(p["pid"] != child.pid for p in app.table.live.values()), "worker no longer appears live")
+    if not emergency:
+        key("ctrl+4")
+        yield 350
+        check(app.current_page == "devices" and len(app.devices.cpu_cells) == len(app.table.latest["cores"]),
+              "hardware page contains each live CPU")
+        snapshot("devices")
+        for page in range(1, 5):
+            app.devices.tabs.set_selected(page)
+            yield 200
+            check(app.devices.groups.layout is not None, "device tab %d renders" % page)
+            snapshot("devices-%d" % page)
+        app.devices.mode.set_selected(3)
+        yield 250
+        check(app.probe.mode == "off" and not app.probe.snapshot().get("cards"), "GPU disable discards previous values")
     key("ctrl+q")
     yield 900
     raise AssertionError("window did not close")
