@@ -1,0 +1,290 @@
+"""Sky Insight's native GTK4 shell."""
+import argparse
+from pathlib import Path
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+
+from feed import Feed
+from model import ProcessTable, SORTS, percent, size, stamp
+from widgets import Grid, Metric, box, button, label
+
+HERE = Path(__file__).resolve().parent
+VERSION = "0.1.0"
+
+
+class Monitor(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="io.github.DoubleO0O.SkyInsight")
+        self.window = None
+        self.feed = None
+        self.table = ProcessTable()
+        self.dark = False
+        self.provider = Gtk.CssProvider()
+
+    def do_activate(self):
+        if self.window:
+            self.window.present()
+            return
+        self.window = Gtk.ApplicationWindow(application=self, title="天空洞察 · Sky Insight",
+                                            default_width=1080, default_height=690)
+        self.window.add_css_class("insight")
+        self.window.set_icon_name("io.github.DoubleO0O.SkyInsight")
+        self.window.connect("close-request", self.on_close)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.dark = Gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme")
+        self.theme()
+        self.header()
+        self.layout()
+        self.shortcuts()
+        self.window.present()
+        try:
+            self.feed = Feed(self.receive)
+        except OSError:
+            self.error("无法启动采集器，请检查安装是否完整")
+
+    def theme(self, widget=None):
+        if widget is not None:
+            self.dark = not self.dark
+        css = (HERE / "style.css").read_text(encoding="utf-8")
+        if self.dark:
+            css += (HERE / "dark.css").read_text(encoding="utf-8")
+        self.provider.load_from_string(css)
+        if widget:
+            widget.set_icon_name("weather-clear-symbolic" if self.dark else "weather-clear-night-symbolic")
+
+    def header(self):
+        head = Gtk.HeaderBar()
+        brand = box(spacing=9)
+        brand.append(Gtk.Image.new_from_file(str(HERE / "sky-insight.svg")))
+        brand.append(label("天空洞察", "brand"))
+        head.pack_start(brand)
+        head.set_title_widget(label(""))
+        self.status = label("正在读取系统数据…", "live")
+        head.pack_start(self.status)
+        head.pack_end(button("切换深浅色", self.theme, icon="weather-clear-night-symbolic"))
+        head.pack_end(self.options())
+        self.window.set_titlebar(head)
+
+    def options(self):
+        menu = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="显示设置")
+        pop = Gtk.Popover()
+        choices = box(True, css="options")
+        choices.append(label("数据口径", "muted"))
+        for text, prop, enabled in [("CPU 按整机归一化", "normalized", False),
+                                    ("内存使用二进制单位", "binary", True)]:
+            check = Gtk.CheckButton(label=text, active=enabled)
+            check.connect("toggled", self.set_format, prop)
+            choices.append(check)
+        choices.append(Gtk.Separator())
+        choices.append(label("进程表显示列", "muted"))
+        for i, (name, _, _) in enumerate(Grid.COLUMNS):
+            if i == 0:
+                continue
+            check = Gtk.CheckButton(label=name, active=i < 7)
+            check.connect("toggled", self.toggle_column, i)
+            choices.append(check)
+        pop.set_child(choices)
+        menu.set_popover(pop)
+        return menu
+
+    def toggle_column(self, widget, index):
+        self.grid.columns[index].set_visible(widget.get_active())
+
+    def set_format(self, widget, prop):
+        setattr(self.table, prop, widget.get_active())
+        self.render()
+
+    def layout(self):
+        self.content = box(True, spacing=12, css="content")
+        self.window.set_child(self.content)
+        title = box(spacing=12)
+        title.append(label("应用与进程", "title", hexpand=True))
+        self.hold = button("暂停排序", self.hold_changed, "固定各行位置，继续刷新数值  Ctrl+L", toggle=True)
+        self.freeze = button("暂停刷新", self.freeze_changed, "冻结当前显示，继续采样  Ctrl+P", toggle=True)
+        title.append(self.hold)
+        title.append(self.freeze)
+        title.append(button("手动刷新", self.refresh, "前进一步  F5", icon="view-refresh-symbolic"))
+        self.content.append(title)
+
+        self.metrics = box(spacing=12, homogeneous=True)
+        self.cpu = Metric("处理器  CPU", (0.14, 0.43, 0.91), "整机忙碌时间，不计 idle 与 iowait。曲线显示最近 60 次刷新。")
+        self.memory = Metric("物理内存", (0.04, 0.65, 0.54), "已用 = MemTotal − MemAvailable。进程 RSS 含共享页，不能直接相加。")
+        self.metrics.append(self.cpu.widget)
+        self.metrics.append(self.memory.widget)
+        self.content.append(self.metrics)
+
+        tools = box(spacing=10)
+        self.search = Gtk.SearchEntry(placeholder_text="搜索进程名称或 PID    Ctrl+F", hexpand=True)
+        self.search.set_search_delay(70)
+        self.search.connect("search-changed", self.search_changed)
+        self.search.connect("activate", self.pick_first)
+        self.search.connect("stop-search", lambda w: w.set_text(""))
+        tools.append(self.search)
+        tools.append(label("排序", "muted"))
+        self.sort = Gtk.DropDown.new_from_strings(["CPU 占用", "常驻内存", "PID", "进程名称", "线程数", "启动时间"])
+        self.sort.connect("notify::selected", self.sort_changed)
+        tools.append(self.sort)
+        self.content.append(tools)
+
+        self.grid = Grid(self.selected)
+        self.overlay = Gtk.Overlay(child=self.grid.widget, vexpand=True)
+        self.empty = label("正在读取进程…", "muted", align=0.5, can_target=False)
+        self.overlay.add_overlay(self.empty)
+        self.content.append(self.overlay)
+
+        actions = box(spacing=10, css="surface")
+        actions.add_css_class("selection")
+        self.info = label("选择一行可锁定位置或固定关注", "muted", hexpand=True,
+                          ellipsize=Pango.EllipsizeMode.END)
+        actions.append(self.info)
+        self.lock = button("锁定位置", self.toggle_lock, "固定选中行，其他进程继续排序  Ctrl+K")
+        self.pin = button("固定关注", self.toggle_pin, "把进程置顶  Ctrl+D")
+        actions.append(self.lock)
+        actions.append(self.pin)
+        self.content.append(actions)
+        self.footer = label("", "caption", ellipsize=Pango.EllipsizeMode.END)
+        self.content.append(self.footer)
+        self.selection_controls()
+
+    def shortcuts(self):
+        callbacks = {
+            "<Control>f": lambda: self.search.grab_focus(),
+            "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
+            "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
+            "<Control>k": lambda: self.toggle_lock(None),
+            "<Control>d": lambda: self.toggle_pin(None),
+            "F5": lambda: self.refresh(None),
+            "<Control>q": lambda: self.window.close(),
+        }
+        for i, (key, callback) in enumerate(callbacks.items()):
+            name = f"shortcut{i}"
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda a, p, cb=callback: cb())
+            self.window.add_action(action)
+            self.set_accels_for_action("win." + name, [key])
+
+    def on_close(self, *args):
+        if self.feed:
+            self.feed.close()
+            self.feed = None
+        self.window = None
+        return False
+
+    def error(self, text):
+        self.status.set_text(text)
+        self.status.add_css_class("warning")
+        self.empty.set_text(text)
+
+    def receive(self, frame):
+        if "error" in frame:
+            self.error(frame["error"])
+            return
+        if self.table.accept(frame):
+            self.render()
+
+    def render(self, reveal=False):
+        table, frame = self.table, self.table.frame
+        if not frame:
+            return
+        self.grid.render(table, reveal)
+        self.empty.set_visible(not table.rows)
+        self.empty.set_text("没有匹配的进程")
+        self.selection_controls()
+        status = "显示已暂停" if table.frozen else "实时监控"
+        self.status.set_text(f"●  {status}    {stamp(frame['wall_ms'])}")
+        if table.frozen:
+            self.status.add_css_class("warning")
+        else:
+            self.status.remove_css_class("warning")
+        cpu, mem = frame["cpu"], frame["memory"]
+        self.cpu.update(percent(cpu and cpu["busy"]),
+                        f"{len(frame['cores'])} 个逻辑 CPU    I/O 等待 {percent(cpu and cpu['iowait'])}",
+                        [p[0] for p in table.trace])
+        self.memory.update(size(mem and mem["used"], table.binary),
+                           f"共 {size(mem and mem['total'], table.binary)}    可用 {size(mem and mem['available'], table.binary)}",
+                           [p[1] for p in table.trace])
+        scale = "整机 100%" if table.normalized else "单核 100%"
+        window = f"{frame['window_ms'] / 1000:.2f} 秒" if frame["window_ms"] else "建立基线"
+        self.footer.set_text(f"显示 {len(table.rows)} 项  ·  当前 {len(table.live)} 个进程  ·  CPU {scale}  ·  采样间隔 {window}  ·  未读 {frame['unreadable']}  ·  跳帧 {frame['dropped'] + (self.feed.dropped if self.feed else 0)}")
+
+    def search_changed(self, entry):
+        self.table.query = entry.get_text()
+        self.table.rebuild()
+        self.render()
+
+    def pick_first(self, *_):
+        if self.table.rows:
+            self.table.query = self.search.get_text()
+            self.table.rebuild()
+            self.table.select(0)
+            self.render(reveal=True)
+            self.grid.view.grab_focus()
+
+    def sort_changed(self, dropdown, _):
+        self.table.sort = SORTS[dropdown.get_selected()]
+        self.table.descending = self.table.sort not in ("name", "pid")
+        self.table.rebuild()
+        self.render(reveal=True)
+
+    def hold_changed(self, widget):
+        self.table.hold_order = widget.get_active()
+        widget.set_label("恢复排序" if self.table.hold_order else "暂停排序")
+        self.sort.set_sensitive(not self.table.hold_order)
+        self.table.rebuild()
+        self.render(reveal=True)
+
+    def freeze_changed(self, widget):
+        self.table.freeze(widget.get_active())
+        widget.set_label("恢复刷新" if self.table.frozen else "暂停刷新")
+        self.render(reveal=True)
+
+    def refresh(self, *_):
+        if self.feed:
+            self.table.request_step()
+            self.feed.send("sample")
+
+    def selected(self, index):
+        self.table.select(index)
+        self.selection_controls()
+
+    def selection_controls(self):
+        p = self.table.selection()
+        visible = p is not None and self.table.selected in self.table.order
+        self.lock.set_sensitive(visible)
+        self.pin.set_sensitive(visible)
+        self.lock.set_label("解除锁定" if self.table.locked else "锁定位置")
+        self.pin.set_label("取消关注" if self.table.selected in self.table.pins else "固定关注")
+        if visible:
+            state = "    已退出" if p.get("exited") else ""
+            self.info.set_text(f"{p['name']}    PID {p['pid']}    ·    {p['threads']} 个线程{state}")
+        else:
+            self.info.set_text("选择一行可锁定位置或固定关注")
+
+    def toggle_pin(self, *_):
+        if self.pin.get_sensitive():
+            self.table.toggle_pin()
+            self.render(reveal=True)
+
+    def toggle_lock(self, *_):
+        if self.lock.get_sensitive():
+            self.table.toggle_lock()
+            self.table.rebuild()
+            self.render(reveal=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="天空洞察 · Sky Insight")
+    parser.add_argument("--version", action="version", version=f"Sky Insight {VERSION}")
+    parser.parse_args()
+    GLib.set_application_name("天空洞察")
+    return Monitor().run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

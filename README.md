@@ -1,7 +1,36 @@
 # Sky Insight · 天空洞察
 
-为 Arch Linux x86-64 和 Sky Linux 设计的原生系统监视器。
+面向 Arch Linux x86-64 和 Sky Linux 的原生系统监视器。普通用户可在本机查看进程，按名称或 PID 搜索，在排序变化时跟踪同一实例。
 
-Sky Insight 的目标是让用户在桌面卡顿时快速找到资源占用者，稳定选中正在变化的进程，并回看已经记录的异常。项目以普通用户权限、本机采集和可解释的指标为基础，计划支持独立使用以及与 Sky 桌面应用联动。
+**开发中**。当前分支按增量验证，尚未通过稳定版验收。
 
-项目正在开发中。当前基线不含可安装版本。
+## 开发环境运行
+
+需要 Linux procfs、Rust 稳定版、Python 3、GTK 4.12 或更高、PyGObject 和 Pycairo。Arch 的对应包包括 `rust`、`python`、`gtk4`、`python-gobject`、`python-cairo`。中文界面需要可显示中文的字体。
+
+在图形会话中以普通用户运行以下命令。
+
+```sh
+cargo build --release --locked
+python3 -B ui/main.py
+```
+
+如使用外部 Cargo 目标目录，开发环境可设置 `SKY_INSIGHT_ENGINE` 为其中 `release/sky-insight-engine` 的绝对路径。
+
+## 使用进程表
+
+- 按 Ctrl+F 搜索，按回车选中第一项。Ctrl+K 锁定选中行，Ctrl+D 将进程固定在顶部。
+- Ctrl+L 暂停排序，数值继续变化。Ctrl+P 暂停刷新，F5 单步显示新快照。Ctrl+Q 退出。
+- 在右上角菜单选择显示列、CPU 口径及内存单位。进程默认以单核为 100%，多线程可能超过 100%。整机忙碌率排除 idle 和 iowait，guest 不重复计入。进程 RSS 包含共享页，不能直接作为应用独占内存相加。
+- 进程身份由本次启动标识、PID 以及内核启动时刻共同确定。退出记录不能指向复用 PID 的新进程。
+
+## 开发检查
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --locked
+python3 -B -m unittest discover -s tests
+```
+
+`tests/gtk_smoke.py` 使用 xdotool 向专用 X11 测试显示发送键盘事件。仅在隔离的测试会话中运行，设置 `SKY_INSIGHT_TEST_DISPLAY` 与专用 `DISPLAY` 一致。桌面交互、Wayland、功耗和长期运行需要分别验证。

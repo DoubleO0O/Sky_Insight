@@ -1,0 +1,10 @@
+@define-color surface #1c2838;
+@define-color backdrop_bg #111b29;
+@define-color text #e6edf8;
+@define-color muted #b0bfd2;
+@define-color line #33445b;
+@define-color accent #84b5ff;
+@define-color tint #253f62;
+@define-color positive #61d5ad;
+@define-color warn #ffbf77;
+.insight button:not(.titlebutton):checked, .insight button.suggested-action { color: #10223e; }

@@ -1,0 +1,51 @@
+@define-color surface #ffffff;
+@define-color backdrop_bg #f1f4f8;
+@define-color text #19283c;
+@define-color muted #52677f;
+@define-color line #dce3ec;
+@define-color accent #145bc3;
+@define-color tint #e8f1ff;
+@define-color positive #11795e;
+@define-color warn #a05b13;
+
+window.insight { background: @backdrop_bg; color: @text; font-size: 14px; }
+headerbar { background: @surface; color: @text; border-bottom: 1px solid @line; box-shadow: none; }
+.brand { font-weight: 800; font-size: 16px; }
+.title { font-size: 23px; font-weight: 800; letter-spacing: 0.3px; }
+.content { padding: 18px 22px 12px; }
+.surface, .metric { background-color: @surface; border: 1px solid @line; border-radius: 12px; }
+.metric { padding: 11px 16px; }
+.muted { color: @muted; font-weight: 600; font-size: 13px; }
+.caption { color: @muted; font-size: 12px; font-feature-settings: "tnum"; }
+.value { font-weight: 750; font-size: 24px; font-feature-settings: "tnum"; }
+.live { color: @positive; font-weight: 650; font-size: 13px; }
+.warning { color: @warn; font-weight: 650; }
+.insight button:not(.titlebutton):not(.flat), .insight entry, .insight searchentry {
+  border-radius: 8px; box-shadow: none; text-shadow: none;
+  color: @text; background: @surface; border: 1px solid @line; min-height: 28px;
+}
+.insight searchentry { padding: 3px 10px; }
+.insight button:not(.titlebutton):hover { background: @tint; color: @accent; }
+.insight button:not(.titlebutton):checked, .insight button.suggested-action {
+  background: @accent; color: white; border-color: @accent;
+}
+.insight button:disabled { opacity: 0.45; }
+.insight button:focus-visible, .insight searchentry:focus-within { outline: 2px solid @accent; outline-offset: 1px; }
+.insight columnview, .insight listview { background-color: @surface; color: @text; }
+.insight columnview > header, .insight columnview > header > button:not(.titlebutton):not(.flat) {
+  background: @surface; color: @muted; font-size: 12px; font-weight: 650;
+  border: none; box-shadow: none; border-radius: 0; padding: 3px 6px;
+}
+.insight columnview > header > button:not(.titlebutton):not(.flat) { background: transparent; border-radius: 0; border-width: 0; color: @muted; }
+.insight columnview > header { border-bottom: 1px solid @line; }
+.insight columnview row { color: @text; padding: 0 3px; border-color: @line; }
+.insight columnview row:hover { background-color: alpha(@accent, 0.06); }
+.insight columnview row:selected { background-color: @tint; color: @accent; }
+.insight columnview cell { padding: 7px 9px; }
+.cell { font-feature-settings: "tnum"; font-size: 13px; }
+.process-name { font-weight: 600; }
+.cpu-cell { color: @accent; font-weight: 600; }
+.retired { color: @muted; font-style: italic; }
+.selection { padding: 8px 13px; }
+popover contents { background-color: @surface; color: @text; }
+popover .options { padding: 10px; }

@@ -1,0 +1,132 @@
+"""Drive a real GTK window with XTest, only inside a dedicated test display."""
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+import traceback
+
+if os.environ.get("SKY_INSIGHT_TEST_DISPLAY") != os.environ.get("DISPLAY") or not os.environ.get("DISPLAY"):
+    raise SystemExit("Set SKY_INSIGHT_TEST_DISPLAY to a dedicated, isolated X11 DISPLAY first")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+from main import Monitor, GLib
+
+probe = "si" + secrets.token_hex(5)
+child = subprocess.Popen([sys.executable, "-c", """
+import sys
+from pathlib import Path
+Path('/proc/self/comm').write_text(sys.argv[1])
+print('ready',flush=True)
+sys.stdin.readline()
+""", probe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+assert child.stdout.readline().strip() == "ready"
+app = Monitor()
+checks = []
+failed = []
+
+
+def xdo(*args):
+    subprocess.run(["xdotool", *args], check=True, timeout=3)
+
+
+def key(name):
+    xdo("key", "--clearmodifiers", name)
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+    checks.append(message)
+    print("PASS", message, flush=True)
+
+
+def snapshot(label):
+    if path := os.environ.get("SKY_INSIGHT_TEST_EVIDENCE"):
+        from PIL import ImageGrab
+        window = app.window
+        shot = ImageGrab.grab(xdisplay=os.environ["DISPLAY"])
+        shot.crop((0, 0, window.get_width(), window.get_height())).save(Path(path) / (label + ".png"))
+
+
+def steps():
+    for _ in range(100):
+        if app.window and app.table.frame and app.window.get_mapped():
+            break
+        yield 100
+    check(app.window and app.table.frame, "native window has live procfs data")
+    xdo("search", "--onlyvisible", "--name", "Sky Insight", "windowfocus", "--sync")
+    yield 150
+    key("ctrl+f")
+    yield 130
+    xdo("type", "--delay", "30", probe)
+    yield 340
+    check(len(app.table.rows) == 1 and app.table.rows[0]["pid"] == child.pid, "unique worker found by typing its name")
+    key("Return")
+    yield 250
+    check(app.table.selection() and app.table.selection()["pid"] == child.pid, "Return selects the real worker")
+    key("ctrl+l")
+    yield 250
+    check(app.table.hold_order, "keyboard paused sorting")
+    before = app.table.frame["sequence"]
+    yield 1200
+    check(app.table.frame["sequence"] > before and app.table.rows[0]["cpu"] is not None, "live numbers while sorting paused")
+    snapshot("worker-selected")
+    key("ctrl+p")
+    yield 200
+    frozen = app.table.frame["sequence"]
+    yield 1300
+    check(app.table.frozen and app.table.frame["sequence"] == frozen and app.table.latest["sequence"] > frozen,
+          "refresh pause freezes the display only")
+    key("F5")
+    yield 500
+    step = app.table.frame["sequence"]
+    yield 1200
+    check(step > frozen and app.table.frame["sequence"] == step, "manual step paints one frame")
+    key("ctrl+p")
+    yield 200
+    child.stdin.close()
+    check(child.wait(timeout=3) == 0, "worker exits voluntarily")
+    yield 1300
+    check(app.table.selection().get("exited") and app.table.order[0] == app.table.selected, "selected row becomes inactive in place")
+    snapshot("worker-exited")
+    key("ctrl+l")
+    yield 200
+    check(not app.table.hold_order, "order resumed")
+    key("ctrl+f")
+    yield 150
+    key("ctrl+a")
+    key("BackSpace")
+    yield 300
+    check(len(app.table.live) > 1 and all(p["pid"] != child.pid for p in app.table.live.values()), "worker no longer appears live")
+    key("ctrl+q")
+    yield 900
+    raise AssertionError("window did not close")
+
+
+sequence = steps()
+
+
+def advance():
+    try:
+        delay = next(sequence)
+        GLib.timeout_add(delay, advance)
+    except Exception:
+        failed.append(traceback.format_exc())
+        if app.window:
+            app.window.close()
+        app.quit()
+    return GLib.SOURCE_REMOVE
+
+
+GLib.timeout_add(100, advance)
+try:
+    result = app.run(["sky-insight-test"])
+finally:
+    if not child.stdin.closed:
+        child.stdin.close()
+    child.wait(timeout=3)
+if failed:
+    raise SystemExit(failed[0])
+check(result == 0 and app.feed is None and app.window is None, "window and sampler fully closed")
+print(len(checks), "real interaction checks")
