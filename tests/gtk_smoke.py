@@ -74,6 +74,20 @@ def steps():
     key("Return")
     yield 250
     check(app.table.selection() and app.table.selection()["pid"] == child.pid, "Return selects the real worker")
+    if not emergency:
+        key("ctrl+i")
+        yield 350
+        check(app.inspector is not None and app.inspector.key == app.table.selected, "details follow process identity")
+        for i, field in enumerate(("executable", "memory", "files", "connections")):
+            app.inspector.tab_picker.set_selected(i)
+            for _ in range(80):
+                if field in app.inspector.data:
+                    break
+                yield 60
+            check(field in app.inspector.data, "process details " + field)
+        app.inspector.window.close()
+        yield 150
+        xdo("search", "--onlyvisible", "--name", "Sky Insight", "windowfocus", "--sync")
     key("ctrl+l")
     yield 250
     check(app.table.hold_order, "keyboard paused sorting")

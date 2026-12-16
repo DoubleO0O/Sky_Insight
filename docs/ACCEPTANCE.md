@@ -4,7 +4,7 @@
 
 | 范围 | 用例与检查入口 | 尚需的独立验证 |
 | --- | --- | --- |
-| U1 至 U3 | `tests/test_table.py`、`tests/gtk_smoke.py` | 窄窗、多进程应用、连续 60 秒锁行、分数缩放 |
+| U1 至 U3 | `tests/test_table.py`、`tests/test_groups.py`、`tests/test_details.py`、`tests/gtk_smoke.py` | 窄窗、多进程应用、连续 60 秒锁行、分数缩放 |
 | U4 至 U6 | 应急、进程操作、服务与启动 | 独立来宾的超时、拒绝、目标替换、下一次登录 |
 | U7 至 U8 | 监控屏、报告 | 双屏拔插、布局持久化、脱敏和回读 |
 | D1 至 D2 | `src/procfs.rs`、`src/sampler.rs` | 独立复算、共享映射及至少 30 对同窗样本 |

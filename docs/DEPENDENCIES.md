@@ -35,6 +35,7 @@
 ## 核对入口
 
 - [Linux procfs](https://docs.kernel.org/filesystems/proc.html) 和 [进程 stat 字段](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+- [systemd 桌面应用分组](https://systemd.io/DESKTOP_ENVIRONMENTS/)、[打开的文件描述符](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) 与 [TCP 表格式](https://docs.kernel.org/networking/proc_net_tcp.html)。关联连接时核对进程身份、描述符与套接字 inode。
 - [压力停顿指标 PSI](https://docs.kernel.org/accounting/psi.html) 与 [pidfd_open](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)
 - [内核 DRM 客户端统计](https://docs.kernel.org/gpu/drm-usage-stats.html)、[硬件监控](https://docs.kernel.org/hwmon/sysfs-interface.html)、[电源类接口](https://docs.kernel.org/power/power_supply_class.html)
 - [AMD 设备计数器](https://docs.kernel.org/gpu/amdgpu/driver-misc.html) 和 [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/)。后者按需调用已安装的程序，不随包分发。

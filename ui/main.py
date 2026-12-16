@@ -38,6 +38,8 @@ class Monitor(Gtk.Application):
         self.bits = False
         self.timeline = None
         self.probe = None
+        self.inspector = None
+        self.owners = None
         self.dark = False
         self.provider = Gtk.CssProvider()
 
@@ -160,6 +162,8 @@ class Monitor(Gtk.Application):
         self.search.connect("activate", self.pick_first)
         self.search.connect("stop-search", lambda w: w.set_text(""))
         tools.append(self.search)
+        if not self.emergency:
+            tools.append(button("查找文件占用者", self.find_owners, icon="folder-saved-search-symbolic"))
         tools.append(label("排序", "muted"))
         self.sort = Gtk.DropDown.new_from_strings(["CPU 占用", "常驻内存", "PID", "进程名称", "线程数", "启动时间"])
         self.sort.connect("notify::selected", self.sort_changed)
@@ -178,6 +182,9 @@ class Monitor(Gtk.Application):
         self.info = label("选择一行可锁定位置或固定关注", "muted", hexpand=True,
                           ellipsize=Pango.EllipsizeMode.END)
         actions.append(self.info)
+        if not self.emergency:
+            self.inspect = button("详情", self.inspect_selected, "查看所选实例的内存、文件与连接  Ctrl+I")
+            actions.append(self.inspect)
         self.lock = button("锁定位置", self.toggle_lock, "固定选中行，其他进程继续排序  Ctrl+K")
         self.pin = button("固定关注", self.toggle_pin, "把进程置顶  Ctrl+D")
         actions.append(self.lock)
@@ -274,6 +281,7 @@ class Monitor(Gtk.Application):
             "<Control>2": lambda: self.open_page("tasks"),
             "<Control>3": lambda: self.open_page("history"),
             "<Control>4": lambda: self.open_page("devices"),
+            "<Control>i": self.inspect_selected,
             "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
             "<Control>k": lambda: self.toggle_lock(None),
@@ -291,6 +299,9 @@ class Monitor(Gtk.Application):
 
     def on_close(self, *args):
         self.controls.close()
+        for opened in (self.inspector, self.owners):
+            if opened:
+                opened.window.close()
         if self.probe:
             self.probe.close()
             self.probe = None
@@ -397,6 +408,38 @@ class Monitor(Gtk.Application):
     def activate_row(self, _, index):
         if self.table.expand_or_collapse(index):
             self.render(reveal=True)
+        elif index < len(self.table.order) and self.table.order[index] == self.table.selected:
+            self.inspect_selected()
+
+    def inspect_selected(self, *_):
+        if self.emergency or self.current_page != "tasks" or not self.inspect.get_sensitive():
+            return
+        from inspection import Inspector
+        if self.inspector:
+            self.inspector.window.close()
+        self.inspector = Inspector(self, self.table.selected)
+
+    def find_owners(self, *_):
+        dialog = Gtk.FileDialog(title="选择要查找占用者的本地文件")
+        dialog.open(self.window, None, self.file_chosen)
+
+    def file_chosen(self, dialog, result):
+        try:
+            path = dialog.open_finish(result).get_path()
+        except GLib.Error:
+            return
+        if not path:
+            self.notice("仅支持本地文件")
+            return
+        self.inspect_file(path)
+
+    def inspect_file(self, path):
+        if not self.window or self.emergency:
+            return
+        from inspection import Owners
+        if self.owners:
+            self.owners.window.close()
+        self.owners = Owners(self, path)
 
     def sort_changed(self, dropdown, _):
         self.table.sort = SORTS[dropdown.get_selected()]
@@ -432,6 +475,8 @@ class Monitor(Gtk.Application):
         visible = p is not None and self.table.selected in self.table.order
         self.lock.set_sensitive(visible)
         self.pin.set_sensitive(visible)
+        if not self.emergency:
+            self.inspect.set_sensitive(visible and not p.get("exited") and not self.table.frozen)
         self.controls.update()
         self.lock.set_label("解除锁定" if self.table.locked else "锁定位置")
         self.pin.set_label("取消关注" if self.table.selected in self.table.pins else "固定关注")
