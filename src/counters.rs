@@ -59,13 +59,14 @@ impl TaskIo {
             }),
         })
     }
-    pub fn read_at(path: &Path) -> Result<Self, &'static str> {
-        let text = fs::read_to_string(path).map_err(|e| match e.kind() {
+    pub fn from_record(record: std::io::Result<&[u8]>) -> Result<Self, &'static str> {
+        let bytes = record.map_err(|e| match e.kind() {
             ErrorKind::PermissionDenied => "denied",
             ErrorKind::NotFound => "absent",
             _ => "unreadable",
         })?;
-        Self::parse(&text).ok_or("invalid")
+        let text = std::str::from_utf8(bytes).map_err(|_| "unreadable")?;
+        Self::parse(text).ok_or("invalid")
     }
     pub fn since(self, previous: Self, seconds: f64) -> TaskRates {
         TaskRates {
@@ -975,6 +976,28 @@ mod tests {
         replacement.derive(&before, 1.0);
         assert!(replacement.tx_bps.is_none());
         assert_eq!(replacement.rate_status, "changed");
+    }
+
+    #[test]
+    fn missing_process_io_never_becomes_zero() {
+        for (kind, expected) in [
+            (ErrorKind::PermissionDenied, "denied"),
+            (ErrorKind::NotFound, "absent"),
+            (ErrorKind::UnexpectedEof, "unreadable"),
+        ] {
+            assert_eq!(TaskIo::from_record(Err(kind.into())).unwrap_err(), expected);
+        }
+        assert_eq!(
+            TaskIo::from_record(Ok(b"rchar: 0\n")).unwrap_err(),
+            "invalid"
+        );
+        assert_eq!(TaskIo::from_record(Ok(&[0xff])).unwrap_err(), "unreadable");
+        let zero = TaskIo::from_record(Ok(b"rchar: 0\nwchar: 0\nread_bytes: 0\nwrite_bytes: 0\n"))
+            .unwrap();
+        assert_eq!(
+            (zero.logical_read, zero.logical_write, zero.read, zero.write),
+            (0, 0, 0, 0)
+        );
     }
 
     #[test]

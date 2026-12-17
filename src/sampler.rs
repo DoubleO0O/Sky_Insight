@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::CStr;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -136,26 +138,54 @@ fn application_scope(cgroup: &str) -> Option<String> {
     None
 }
 
-pub fn read_process(root: &Path, page_size: u64, with_io: bool) -> io::Result<Process> {
-    // Read through the open proc directory so a recycled PID cannot supply a
-    // new task's metadata between reads. Directory ownership is a display hint.
-    use std::os::fd::AsRawFd;
-    let dir = fs::File::open(root)?;
-    let bytes = fs::read(format!("/proc/self/fd/{}/stat", dir.as_raw_fd()))?;
-    let mut entry = Process::parse(&String::from_utf8_lossy(&bytes), page_size)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process record"))?;
-    entry.uid = dir.metadata().ok().map(|m| m.uid());
-    if with_io {
-        entry.scope = fs::read_to_string(format!("/proc/self/fd/{}/cgroup", dir.as_raw_fd()))
-            .ok()
-            .and_then(|s| application_scope(&s));
-        let path = format!("/proc/self/fd/{}/io", dir.as_raw_fd());
-        match TaskIo::read_at(Path::new(&path)) {
-            Ok(data) => entry.io = Some(data),
-            Err(reason) => entry.io_error = Some(reason),
+/// Reuse one scratch buffer for the current scan. Open every field relative
+/// to the same proc directory even if its PID has since been recycled.
+#[derive(Default)]
+struct ProcessReader {
+    buffer: Vec<u8>,
+}
+
+impl ProcessReader {
+    fn field(&mut self, dir: &fs::File, name: &CStr) -> io::Result<&[u8]> {
+        const LIMIT: u64 = 1024 * 1024;
+        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+        // SAFETY: dir stays open and name is NUL-terminated. These flags
+        // cannot create a file, so openat takes no mode argument.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
         }
+        // SAFETY: openat returned a fresh descriptor. Transfer ownership once.
+        let file = unsafe { fs::File::from_raw_fd(fd) };
+        self.buffer.clear();
+        if file.take(LIMIT + 1).read_to_end(&mut self.buffer)? as u64 > LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "oversized proc record",
+            ));
+        }
+        Ok(&self.buffer)
     }
-    Ok(entry)
+
+    fn process(&mut self, root: &Path, page_size: u64, with_io: bool) -> io::Result<Process> {
+        let dir = fs::File::open(root)?;
+        let bytes = self.field(&dir, c"stat")?;
+        let mut entry = Process::parse(&String::from_utf8_lossy(bytes), page_size)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process record"))?;
+        entry.uid = dir.metadata().ok().map(|m| m.uid());
+        if with_io {
+            entry.scope = self
+                .field(&dir, c"cgroup")
+                .ok()
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .and_then(application_scope);
+            match TaskIo::from_record(self.field(&dir, c"io")) {
+                Ok(data) => entry.io = Some(data),
+                Err(reason) => entry.io_error = Some(reason),
+            }
+        }
+        Ok(entry)
+    }
 }
 
 // Field 22 of /proc/PID/stat truncates CLOCK_BOOTTIME to USER_HZ ticks.
@@ -259,6 +289,7 @@ impl Sampler {
         }
         let mut processes = Vec::with_capacity(self.previous.len());
         let mut latest_start = 0;
+        let mut reader = ProcessReader::default();
         let first_tick = elapsed_ms.saturating_mul(self.hz) / 1000;
         for item in fs::read_dir("/proc")? {
             let Ok(entry) = item else {
@@ -268,7 +299,7 @@ impl Sampler {
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
                 continue;
             };
-            match read_process(&entry.path(), self.page_size, self.system.is_some()) {
+            match reader.process(&entry.path(), self.page_size, self.system.is_some()) {
                 Ok(p) if p.pid == pid => {
                     latest_start = latest_start.max(p.start);
                     processes.push(p);
@@ -289,7 +320,7 @@ impl Sampler {
             let second_tick = at.saturating_mul(self.hz) / 1000;
             unreadable += reread_new_tasks(&mut processes, first_tick, second_tick, |pid| {
                 let path = format!("/proc/{pid}");
-                read_process(Path::new(&path), self.page_size, self.system.is_some())
+                reader.process(Path::new(&path), self.page_size, self.system.is_some())
             });
         }
         if let Some(dt) = window {
@@ -353,6 +384,88 @@ mod tests {
     fn task(pid: u32, start: u64) -> Process {
         let line = format!("{pid} (same) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 0 1 0 {start} 32 4");
         Process::parse(&line, 4096).unwrap()
+    }
+
+    #[test]
+    fn linked_fields_cannot_borrow_another_tasks_counters() {
+        let root = std::env::temp_dir().join(format!("insight-field-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("stat"),
+            "82 (owner) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 0 1 0 38 32 4",
+        )
+        .unwrap();
+        fs::write(
+            root.join("other"),
+            "rchar: 40\nwchar: 2\nread_bytes: 4\nwrite_bytes: 1\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("other", root.join("io")).unwrap();
+        let row = ProcessReader::default().process(&root, 4096, true).unwrap();
+        for name in ["stat", "other", "io"] {
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+        assert_eq!((row.pid, row.start), (82, 38));
+        assert!(row.io.is_none());
+        assert_eq!(row.io_error, Some("unreadable"));
+    }
+
+    #[test]
+    fn scratch_space_never_supplies_a_previous_record_or_a_truncated_prefix() {
+        let root = std::env::temp_dir().join(format!("insight-buffer-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = fs::File::open(&root).unwrap();
+        let mut reader = ProcessReader::default();
+        let path = root.join("stat");
+        let long = vec![b'a'; 16_385];
+        fs::write(&path, &long).unwrap();
+        assert_eq!(reader.field(&dir, c"stat").unwrap(), long);
+        assert_eq!(
+            reader.field(&dir, c"io").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::write(&path, b"short").unwrap();
+        assert_eq!(reader.field(&dir, c"stat").unwrap(), b"short");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        let oversized = reader.field(&dir, c"stat").unwrap_err();
+        fs::write(&path, []).unwrap();
+        assert!(reader.field(&dir, c"stat").unwrap().is_empty());
+        drop(dir);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(oversized.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn an_open_proc_directory_stops_yielding_data_after_reaping() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let directory = fs::File::open(format!("/proc/{}", child.id()));
+        assert!(child.wait().unwrap().success());
+        let mut reader = ProcessReader::default();
+        let error = reader.field(&directory.unwrap(), c"stat").unwrap_err();
+        assert!(matches!(
+            error.raw_os_error(),
+            Some(libc::ENOENT | libc::ESRCH)
+        ));
+    }
+
+    #[test]
+    fn full_and_emergency_reads_keep_one_identity_without_carrying_io() {
+        let mut reader = ProcessReader::default();
+        let root = Path::new("/proc/self");
+        let full = reader.process(root, 4096, true).unwrap();
+        let lean = reader.process(root, 4096, false).unwrap();
+        assert_eq!(full.pid, std::process::id());
+        assert_eq!(
+            (full.pid, full.start, full.uid),
+            (lean.pid, lean.start, lean.uid)
+        );
+        assert!(full.io.is_some() || full.io_error.is_some());
+        assert!(lean.io.is_none() && lean.io_error.is_none() && lean.scope.is_none());
     }
 
     #[test]
