@@ -15,6 +15,10 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/test_gallery_catalogue.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、组件选择与安装状态、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 进程退出与编号复用
+
+在普通窗口锁定并关注一个测试进程，暂停排序后让它自行退出。核对退出行留在原处，资源数据、父 PID、Nice 和线程数均不再显示旧值。仍可解除原有关注和锁定，之后按钮和快捷键均不能重新关注、锁定或管理它。应急窗口也应禁用这些操作。用 `state:已退出` 和 `state:R` 分别筛选，核对同号新进程只按自己的状态出现。另用 `state:T` 和 `state:t` 区分普通暂停与调试停止。检查入口为 `tests/test_table.py` 和 `tests/gtk_smoke.py`。
+
 ### 压力和换页的独立复算
 
 在启用 PSI 的 Linux 上，以普通用户使用 Python 3.11 或更新版本。在源码目录执行下列命令，输出目录必须尚不存在。核对安装包时使用第二条命令，换用另一个目录。脚本只启动采集器和读取系统统计，不产生压力负载。

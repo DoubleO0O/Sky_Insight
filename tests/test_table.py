@@ -127,6 +127,54 @@ class TableTests(unittest.TestCase):
         self.assertEqual(self.t.selected, ("session", 20, 10))
         self.assertEqual(self.t.rows[-1]["start"], 11)
 
+    def test_exit_replaces_live_state_in_filters_even_after_pid_reuse(self):
+        self.t.hold_order = True
+        self.t.accept(frame(2, proc(20, 7, 11), proc(10, 0)))
+        for query, start in (("state:R", 11), ("state:运行", 11), ("state:已退出", 10), ("state:X", 10)):
+            with self.subTest(query=query):
+                self.t.query = "uid:1000 pid:20 " + query
+                self.t.rebuild()
+                self.assertEqual(self.t.order, [("session", 20, start)])
+                self.assertEqual(self.t.selected, ("session", 20, 10))
+
+    def test_state_codes_preserve_kernel_distinction_between_stops(self):
+        self.t.accept(frame(2, dict(proc(20, 0), state="T"), dict(proc(10, 0), state="t")))
+        for value, pid in (("T", 20), ("已暂停", 20), ("t", 10), ("跟踪停止", 10)):
+            with self.subTest(value=value):
+                self.t.query = "STATE:" + value
+                self.t.rebuild()
+                self.assertEqual([row["pid"] for row in self.t.rows], [pid])
+
+    def test_retired_row_never_displays_or_ranks_by_stale_resources(self):
+        for view in ("tasks", "apps", "tree"):
+            table = ProcessTable()
+            before = frame(1, dict(proc(20, 80), threads=12, rss=900000, nice=14))
+            snapshot = copy.deepcopy(before)
+            table.accept(before)
+            table.select(0)
+            table.accept(frame(2, proc(33, 0)))
+            table.set_view(view)
+            for sort in ("cpu", "rss", "threads"):
+                with self.subTest(view=view, sort=sort):
+                    table.sort = sort
+                    table.rebuild()
+                    self.assertEqual(table.order[-1], ("session", 20, 10))
+                    row = table.fields(1)
+                    self.assertEqual(row[1:], ("20", "已退出", "—", "—", "—", "1000", "—", "—", "—"))
+            self.assertEqual(before, snapshot)
+
+    def test_retired_row_only_allows_removing_an_existing_pin_or_lock(self):
+        self.t.toggle_pin()
+        self.t.toggle_lock()
+        self.t.accept(frame(2, proc(10, 1)))
+        self.assertEqual(self.t.locked, self.t.selected)
+        self.assertIn(self.t.selected, self.t.pins)
+        for _ in range(2):
+            self.t.toggle_lock()
+            self.t.toggle_pin()
+            self.assertIsNone(self.t.locked)
+            self.assertNotIn(self.t.selected, self.t.pins)
+
     def test_resorting_preserves_selection(self):
         self.t.accept(frame(2, proc(20, 1), proc(10, 4)))
         self.assertEqual(self.t.order.index(self.t.selected), 1)

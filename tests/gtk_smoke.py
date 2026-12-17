@@ -155,11 +155,34 @@ def steps():
         check(child.poll() == -15, "confirmed only the selected worker terminated")
         xdo("search", "--onlyvisible", "--name", "Sky Insight", "windowfocus", "--sync")
     else:
+        key("ctrl+k")
+        yield 200
+        key("ctrl+d")
+        yield 200
+        check(app.table.selected == app.table.locked and app.table.selected in app.table.pins,
+              "lock and pin the same live instance")
         child.stdin.close()
         check(child.wait(timeout=3) == 0, "worker exits voluntarily")
     yield 1300
     check(app.table.selection().get("exited") and app.table.order[0] == app.table.selected, "selected row becomes inactive in place")
     check(not app.controls.menu.get_sensitive(), "exited task cannot be targeted")
+    if not emergency:
+        check(not app.inspect.get_sensitive() and app.pin.get_sensitive() and app.lock.get_sensitive()
+              and app.pin.get_label() == "取消关注" and app.lock.get_label() == "解除锁定",
+              "existing lock and pin can still be released after exit")
+        key("ctrl+k")
+        yield 200
+        key("ctrl+d")
+        yield 200
+        check(not app.table.pins and app.table.locked is None, "release the departed row")
+    check(not app.pin.get_sensitive() and not app.lock.get_sensitive(),
+          "cannot start tracking an exited instance")
+    check("线程" not in app.info.get_text() and "已退出" in app.info.get_text()
+          and app.table.fields(0)[3:6] == ("—", "—", "—"), "no stale readings after exit")
+    key("ctrl+d")
+    key("ctrl+k")
+    yield 250
+    check(not app.table.pins and app.table.locked is None, "keyboard cannot re-pin an exited task")
     snapshot("emergency-exited" if emergency else "worker-exited")
     key("ctrl+l")
     yield 200

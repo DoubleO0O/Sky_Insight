@@ -21,6 +21,20 @@ def identity(frame, task):
     return frame["boot"], task["pid"], task["start"]
 
 
+def retired_row(task):
+    # Keep the identity and labels needed to find a departed task. Neither the
+    # last live state nor its resource readings belong in a current ranking.
+    return {
+        **{k: task[k] for k in ("pid", "start", "uid", "name", "scope", "gallery") if k in task},
+        "exited": True,
+        "state": "X",
+        "parent": None,
+        "cpu": None,
+        "rss": None,
+        "threads": None,
+    }
+
+
 def disk_problem(system):
     problem = system.get("errors", {}).get("/proc/diskstats")
     if problem:
@@ -140,7 +154,7 @@ class ProcessTable:
         tracked = self.pins | {self.selected, self.locked}
         for key in chain(self.order if self.hold_order else (), tracked):
             if key in before and key not in self.live and key not in self._retired:
-                self._retired[key] = {**before[key], "exited": True, "cpu": None}
+                self._retired[key] = retired_row(before[key])
         if self._retired:
             self._retired = {k: v for k, v in self._retired.items() if k not in self.live}
         cpu, mem = frame.get("cpu"), frame.get("memory")
@@ -159,17 +173,23 @@ class ProcessTable:
             self._step_after = 0 if restarting else self.latest["sequence"]
 
     def matches(self, row):
-        query = self.query.strip().casefold()
+        query = self.query.strip()
         if not query:
             return True
         group = application_key(row)
         application = display_name(group).casefold() if group else ""
-        for word in query.split():
+        for token in query.split():
+            word = token.casefold()
             if word.startswith("uid:"):
                 if word[4:] != str(row["uid"]):
                     return False
             elif word.startswith("state:"):
-                if word[6:] not in (row["state"].casefold(), STATES.get(row["state"])):
+                # Linux distinguishes a signal stop (T) from a tracing stop (t).
+                code = row["state"]
+                if code in ("T", "t") and word[6:] == "t":
+                    if token[6:] != code:
+                        return False
+                elif word[6:] not in (code.casefold(), STATES.get(code, "").casefold()):
                     return False
             elif word.startswith("pid:"):
                 if word[4:] != str(row["pid"]):
@@ -269,12 +289,15 @@ class ProcessTable:
             self.locked = None
 
     def toggle_pin(self):
-        if self.selected:
+        if self.selected in self.pins or self.selected in self.live:
             self.pins.symmetric_difference_update({self.selected})
             self.rebuild()
 
     def toggle_lock(self):
-        self.locked = None if self.locked else self.selected
+        if self.locked:
+            self.locked = None
+        elif self.selected in self.live:
+            self.locked = self.selected
 
     def selection(self):
         return self.live.get(self.selected) or self._retired.get(self.selected)
@@ -326,8 +349,11 @@ class ProcessTable:
                 prefix += "归属未知 · "
             elif row.get("depth"):
                 prefix += "└  "
+        uid = str(row["uid"]) if row["uid"] is not None else "—"
+        if row.get("exited"):
+            return (prefix + name, str(row["pid"]), state, "—", "—", "—", uid, "—", "—", "—")
         return (prefix + name, str(row["pid"]), state,
                 cpu,
                 size(row["rss"], self.binary), str(row["threads"]),
-                str(row["uid"]) if row["uid"] is not None else "—",
+                uid,
                 str(row["parent"]), str(row["nice"]), size(row["virtual_bytes"], self.binary))

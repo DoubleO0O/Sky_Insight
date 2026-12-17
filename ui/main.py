@@ -801,17 +801,17 @@ class Monitor(Gtk.Application):
     def selection_controls(self):
         p = self.table.selection()
         visible = p is not None and self.table.selected in self.table.order
-        self.lock.set_sensitive(visible)
-        self.pin.set_sensitive(visible)
+        active = visible and not p.get("exited")
+        self.lock.set_sensitive(active or (visible and self.table.locked == self.table.selected))
+        self.pin.set_sensitive(active or (visible and self.table.selected in self.table.pins))
         if not self.emergency:
-            self.inspect.set_sensitive(visible and not p.get("exited") and not self.table.frozen
-                                       and self.samples_current())
+            self.inspect.set_sensitive(active and not self.table.frozen and self.samples_current())
         self.controls.update()
         self.lock.set_label("解除锁定" if self.table.locked else "锁定位置")
         self.pin.set_label("取消关注" if self.table.selected in self.table.pins else "固定关注")
         if visible:
-            state = "    已退出" if p.get("exited") else ""
-            self.info.set_text(f"{p['name']}    PID {p['pid']}    ·    {p['threads']} 个线程{state}")
+            state = f"{p['threads']} 个线程" if active else "已退出"
+            self.info.set_text(f"{p['name']}    PID {p['pid']}    ·    {state}")
         elif self.table.selected in self.table.order and self.table.selected[1] == "app":
             group = self.table.rows[self.table.order.index(self.table.selected)]
             self.info.set_text(f"可见 {group['members']} 个成员  ·  双击展开或折叠  ·  共享内存不直接求和")
