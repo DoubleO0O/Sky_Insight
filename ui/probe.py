@@ -97,13 +97,38 @@ class Probe:
         self.mode = mode
         self.generation = 0
         self.last = {}
+        self.sleep_offset = None
         self.child = None
         self.worker = Thread(target=self._work, name="sky-hardware", daemon=True)
         self.worker.start()
 
     def snapshot(self):
         with self.lock:
-            return current(self.last, self.mode, time.clock_gettime(time.CLOCK_BOOTTIME))
+            now = self._check_clock()
+            return current(self.last, self.mode, now)
+
+    def _check_clock(self):
+        """Called under the probe lock, including on both sides of a device read."""
+        active = time.monotonic()
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        # Bound the difference between the clocks on both sides of the read.
+        # Descheduling this thread must not by itself look like a suspend.
+        lower, upper = now - time.monotonic(), now - active
+        if self.sleep_offset is None or upper < self.sleep_offset:
+            self.sleep_offset = upper
+        elif lower - self.sleep_offset > 0.25:
+            self.sleep_offset = upper
+            self.generation += 1
+            if self.last:
+                self.last = {
+                    "mode": self.mode,
+                    "time": self.last["time"],
+                    "wall_ms": self.last.get("wall_ms"),
+                    "gpu_state": "GPU 监控已关闭" if self.mode == "off" else "休眠后重新读取设备状态",
+                    "stale": True,
+                }
+            self.wake.set()
+        return now
 
     def configure(self, mode):
         if mode not in INTERVAL:
@@ -153,6 +178,7 @@ class Probe:
             with self.lock:
                 if self.closed:
                     return
+                self._check_clock()
                 self.wake.clear()
                 mode, generation = self.mode, self.generation
                 previous = self.last
@@ -167,6 +193,7 @@ class Probe:
             finally:
                 self.child = None
             with self.lock:
+                self._check_clock()
                 if self.closed or generation != self.generation:
                     continue
                 self.last = result

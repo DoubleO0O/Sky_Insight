@@ -1,11 +1,14 @@
 import os
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 from devices import graphics
+from history import digest
 from probe import Probe, client_rates, current
 
 
@@ -24,6 +27,111 @@ def sample(t, row):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_delayed_clock_read_does_not_discard_live_values_or_restart_the_probe(self):
+        # The thread was descheduled between the two clock reads, without a suspend.
+        probe = Probe.__new__(Probe)
+        probe.lock = threading.Lock()
+        probe.wake = threading.Event()
+        probe.mode = "balanced"
+        probe.generation = 0
+        probe.sleep_offset = None
+        probe.last = sample(12, client(0))
+        with (
+            patch("probe.time.clock_gettime", side_effect=[13, 14, 15]),
+            patch("probe.time.monotonic", side_effect=[1, 1, 1.1, 2.1, 3, 3]),
+        ):
+            for _ in range(3):
+                self.assertEqual(probe.snapshot()["gpu_busy"], 42)
+        self.assertFalse(probe.wake.is_set())
+        self.assertEqual(probe.generation, 0)
+
+    def test_short_suspend_invalidates_sensors_before_their_normal_expiry(self):
+        ready, restart, release = (threading.Event() for _ in range(3))
+        offset = 0
+        clock = time.clock_gettime
+        calls = []
+
+        def boot_time(which):
+            return clock(which) + offset
+
+        def read(probe, mode):
+            calls.append(mode)
+            if len(calls) > 1:
+                restart.set()
+                release.wait(4)
+            data = sample(boot_time(time.CLOCK_BOOTTIME), client(500 * len(calls)))
+            data.update(mode=mode, wall_ms=12000, frequencies={"cpu0": 3100})
+            return data
+
+        with patch("probe.time.clock_gettime", boot_time), patch.object(Probe, "_run", read):
+            probe = Probe(mode="eco", notify=ready.set)
+            try:
+                self.assertTrue(ready.wait(3))
+                self.assertEqual(probe.snapshot()["gpu_busy"], 42)
+                ready.clear()
+                offset = 7
+                stale = probe.snapshot()
+                self.assertNotIn("gpu_busy", stale)
+                self.assertNotIn("clients", stale)
+                self.assertNotIn("frequencies", stale)
+                self.assertTrue(stale["stale"])
+                self.assertEqual(stale["wall_ms"], 12000)
+                frame = {
+                    "boot": "test",
+                    "wall_ms": 19000,
+                    "elapsed_ms": 19000,
+                    "sequence": 2,
+                    "processes": [],
+                    "hardware": stale,
+                }
+                point = digest(frame, set())
+                self.assertIsNone(point.gpu)
+                self.assertIsNone(point.cpu_mhz)
+                self.assertTrue(restart.wait(3))
+                for _ in range(5):
+                    self.assertNotIn("gpu_busy", probe.snapshot())
+                release.set()
+                self.assertTrue(ready.wait(3))
+                self.assertEqual(calls, ["eco", "eco"])
+                self.assertEqual(probe.snapshot()["clients"][0]["usage"], {})
+            finally:
+                release.set()
+                probe.close()
+
+    def test_probe_started_before_suspend_cannot_publish_a_late_reading(self):
+        started, release, ready = (threading.Event() for _ in range(3))
+        offset = 0
+        clock = time.clock_gettime
+        calls = []
+
+        def boot_time(which):
+            return clock(which) + offset
+
+        def read(probe, mode):
+            calls.append(mode)
+            if len(calls) == 1:
+                started.set()
+                release.wait(4)
+            # The helper can timestamp the result after its slowest device read.
+            return {
+                "mode": mode,
+                "time": boot_time(time.CLOCK_BOOTTIME),
+                "gpu_state": str(len(calls)),
+            }
+
+        with patch("probe.time.clock_gettime", boot_time), patch.object(Probe, "_run", read):
+            probe = Probe(mode="off", notify=ready.set)
+            try:
+                self.assertTrue(started.wait(3))
+                offset = 3
+                release.set()
+                self.assertTrue(ready.wait(3))
+                self.assertEqual(probe.snapshot()["gpu_state"], "2")
+                self.assertEqual(calls, ["off", "off"])
+            finally:
+                release.set()
+                probe.close()
+
     def test_stale_sample_omits_values_and_keeps_timestamp(self):
         last = sample(15, client(0))
         last["wall_ms"] = 1750000000000
