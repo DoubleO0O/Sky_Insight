@@ -1,6 +1,6 @@
 """Human-readable metrics derived from the current system and hardware samples."""
 
-from model import cpu_caption, cpu_warning, percent, size, stamp
+from model import cpu_caption, cpu_warning, disk_problem, percent, size, stamp
 
 LAYERS = {"device": "整盘", "partition": "分区", "mapped": "映射", "virtual": "虚拟", "unknown": "未知"}
 DISK_GAPS = {
@@ -153,6 +153,14 @@ def graphics(hw, binary, processes):
 
 
 def storage(system, hw, binary):
+    if problem := disk_problem(system):
+        reason = {
+            "PermissionDenied": "没有读取权限",
+            "NotFound": "系统未提供磁盘统计",
+            "InvalidData": "磁盘数据不完整",
+            "UnknownLayer": "部分设备类型未确认",
+        }.get(problem, "读取失败")
+        yield "磁盘计数器", [("设备统计", reason, "总览已暂停合计，仍可查看可用设备和挂载点")]
     disks = list(system.get("disks", {}).values())
     names = {f"{d['major']}:{d['minor']}": d["name"] for d in disks}
     for layer, title in LAYERS.items():

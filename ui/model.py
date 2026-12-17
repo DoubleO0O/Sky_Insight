@@ -21,6 +21,16 @@ def identity(frame, task):
     return frame["boot"], task["pid"], task["start"]
 
 
+def disk_problem(system):
+    problem = system.get("errors", {}).get("/proc/diskstats")
+    if problem:
+        return problem
+    for disk in system.get("disks", {}).values():
+        if disk.get("layer") not in ("device", "partition", "mapped", "virtual"):
+            return "UnknownLayer"
+    return None
+
+
 def stamp(ms):
     return datetime.fromtimestamp(ms / 1000).strftime("%H:%M:%S")
 

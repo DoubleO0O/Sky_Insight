@@ -1,5 +1,5 @@
 //! Device counters use a common monotonic interval, and never bridge missing samples.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
@@ -88,6 +88,33 @@ fn block_value(path: &Path) -> Option<u64> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+fn sysfs_node(path: &Path) -> Option<(u64, u64)> {
+    let meta = path.metadata().ok()?;
+    meta.is_dir().then(|| (meta.dev(), meta.ino()))
+}
+
+// A device number or interface name can be reused during a procfs read.
+// Check the underlying node again after looking up the device attributes.
+fn sysfs_nodes(root: &Path) -> BTreeMap<OsString, (u64, u64)> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return BTreeMap::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| Some((entry.file_name(), sysfs_node(&entry.path())?)))
+        .collect()
+}
+
+// An inaccessible or dangling device link does not prove a virtual device.
+fn sysfs_directory(path: &Path) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => path.metadata().ok()?.is_dir().then_some(true),
+        Ok(meta) => meta.is_dir().then_some(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Disk {
     pub name: String,
@@ -152,8 +179,10 @@ impl Disk {
             return;
         };
         self.capacity = block_value(&path.join("size")).and_then(|n| n.checked_mul(512));
-        let Ok(is_partition) = path.join("partition").try_exists() else {
-            return;
+        let is_partition = match path.join("partition").symlink_metadata() {
+            Ok(meta) if meta.is_file() => true,
+            Err(err) if err.kind() == ErrorKind::NotFound => false,
+            _ => return,
         };
         if is_partition {
             self.layer = "partition";
@@ -172,12 +201,17 @@ impl Disk {
             }
         } else {
             self.sequence = block_value(&path.join("diskseq"));
-            self.layer = if path.join("dm").is_dir() || path.join("md").is_dir() {
-                "mapped"
-            } else if path.join("device").exists() {
-                "device"
-            } else {
-                "virtual"
+            self.layer = match (
+                sysfs_directory(&path.join("dm")),
+                sysfs_directory(&path.join("md")),
+            ) {
+                (Some(true), _) | (_, Some(true)) => "mapped",
+                (Some(false), Some(false)) => match sysfs_directory(&path.join("device")) {
+                    Some(true) => "device",
+                    Some(false) => "virtual",
+                    None => return,
+                },
+                _ => return,
             };
         }
         if self.identified() {
@@ -252,23 +286,6 @@ pub struct Interface {
     node: Option<(u64, u64)>,
 }
 
-fn net_node(path: &Path) -> Option<(u64, u64)> {
-    let meta = path.metadata().ok()?;
-    meta.is_dir().then(|| (meta.dev(), meta.ino()))
-}
-
-// A replacement can request the previous name and ifindex. Bracket the
-// /proc/net/dev read with the identities of the underlying sysfs directories.
-fn net_nodes(root: &Path) -> BTreeMap<OsString, (u64, u64)> {
-    let Ok(entries) = fs::read_dir(root) else {
-        return BTreeMap::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| Some((entry.file_name(), net_node(&entry.path())?)))
-        .collect()
-}
-
 impl Interface {
     fn parse(line: &str) -> Option<Self> {
         let (key, counters) = line.rsplit_once(':')?;
@@ -299,8 +316,8 @@ impl Interface {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .filter(|&n| n > 0);
-        let physical = path.join("device").try_exists().ok();
-        if net_node(&path) != Some(node) {
+        let physical = sysfs_directory(&path.join("device"));
+        if sysfs_node(&path) != Some(node) {
             self.rate_status = "changed";
             return;
         }
@@ -396,6 +413,66 @@ pub struct System {
 }
 
 impl System {
+    fn read_disks(
+        &mut self,
+        last: &Self,
+        seconds: f64,
+        root: &Path,
+        before: &BTreeMap<OsString, (u64, u64)>,
+        data: std::io::Result<Vec<u8>>,
+    ) {
+        let data = match data {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.errors
+                    .insert("/proc/diskstats".into(), format!("{:?}", err.kind()));
+                return;
+            }
+        };
+        let mut incomplete = false;
+        let mut numbers = BTreeMap::new();
+        let mut conflicts = BTreeSet::new();
+        for line in data.split(|&b| b == b'\n').filter(|s| !s.is_empty()) {
+            let Some(mut disk) = std::str::from_utf8(line).ok().and_then(Disk::parse) else {
+                incomplete = true;
+                continue;
+            };
+            if disk.name.starts_with("ram") || disk.name.starts_with("loop") {
+                continue;
+            }
+            if let Some(other) = numbers.insert((disk.major, disk.minor), disk.name.clone()) {
+                conflicts.insert(other);
+                conflicts.insert(disk.name.clone());
+            }
+            let key = format!("{}:{}", disk.major, disk.minor);
+            if let Some(&node) = before.get(OsStr::new(&key)) {
+                let path = root.join(key);
+                disk.classify(&path);
+                if sysfs_node(&path) != Some(node) {
+                    disk.layer = "unknown";
+                    disk.rate_status = "changed";
+                    disk.sequence = None;
+                    disk.partition = None;
+                    disk.capacity = None;
+                }
+            }
+            if let Some(prev) = last.disks.get(&disk.name) {
+                disk.derive(prev, seconds);
+            }
+            if let Some(previous) = self.disks.insert(disk.name.clone(), disk) {
+                conflicts.insert(previous.name);
+            }
+        }
+        // Keep unrelated rows, but never use an ambiguous row as a baseline.
+        if incomplete || !conflicts.is_empty() {
+            for name in conflicts {
+                self.disks.remove(&name);
+            }
+            self.errors
+                .insert("/proc/diskstats".into(), "InvalidData".into());
+        }
+    }
+
     // Linux interface names are byte strings. One invalid UTF-8 name must
     // not discard the other interfaces or turn a subtotal into a total.
     fn read_network(
@@ -415,6 +492,7 @@ impl System {
             }
         };
         let mut lines = data.split(|&b| b == b'\n');
+        let mut conflicts = BTreeSet::new();
         let mut incomplete = !(lines.next().is_some_and(|s| s.contains(&b'|'))
             && lines.next().is_some_and(|s| s.contains(&b'|')));
         for line in lines.filter(|s| !s.is_empty()) {
@@ -426,9 +504,14 @@ impl System {
             if let Some(prev) = last.interfaces.get(&net.name) {
                 net.derive(prev, seconds);
             }
-            self.interfaces.insert(net.name.clone(), net);
+            if let Some(previous) = self.interfaces.insert(net.name.clone(), net) {
+                conflicts.insert(previous.name);
+            }
         }
-        if incomplete {
+        if incomplete || !conflicts.is_empty() {
+            for name in conflicts {
+                self.interfaces.remove(&name);
+            }
             self.errors
                 .insert("/proc/net/dev".into(), "InvalidData".into());
         }
@@ -438,8 +521,17 @@ impl System {
         let mut next = Self::default();
         let seconds = interval.map_or(0.0, |d| d.as_secs_f64());
         let net_root = Path::new("/sys/class/net");
-        let before = net_nodes(net_root);
+        let before = sysfs_nodes(net_root);
         next.read_network(last, seconds, net_root, &before, fs::read("/proc/net/dev"));
+        let block_root = Path::new("/sys/dev/block");
+        let before = sysfs_nodes(block_root);
+        next.read_disks(
+            last,
+            seconds,
+            block_root,
+            &before,
+            fs::read("/proc/diskstats"),
+        );
         let mut read = |file: &str| match fs::read_to_string(file) {
             Ok(value) => Some(value),
             Err(e) => {
@@ -447,19 +539,6 @@ impl System {
                 None
             }
         };
-        if let Some(data) = read("/proc/diskstats") {
-            for mut disk in data.lines().filter_map(Disk::parse) {
-                if disk.name.starts_with("ram") || disk.name.starts_with("loop") {
-                    continue;
-                }
-                let path = format!("/sys/dev/block/{}:{}", disk.major, disk.minor);
-                disk.classify(Path::new(&path));
-                if let Some(prev) = last.disks.get(&disk.name) {
-                    disk.derive(prev, seconds);
-                }
-                next.disks.insert(disk.name.clone(), disk);
-            }
-        }
         for resource in ["cpu", "memory", "io"] {
             if let Some(text) = read(&format!("/proc/pressure/{resource}")) {
                 let mut p = Pressure::parse(&text);
@@ -497,6 +576,141 @@ impl System {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_broken_rows_do_not_silently_turn_a_subtotal_into_a_total() {
+        let input = b"8 0 sda 10 3 13 5 50 7 9 30 0 100 130\n\
+                      8 16 bad\xff 10 3 13 5 50 7 9 30 0 100 130\n\
+                      8 32 sdc 1 2\n\
+                      8 48 sdd 23 0 15 3 0 2 20 0 0 1 4\n";
+        let mut sample = System::default();
+        sample.read_disks(
+            &System::default(),
+            1.0,
+            Path::new("/sys/dev/block"),
+            &BTreeMap::new(),
+            Ok(input.to_vec()),
+        );
+        assert_eq!(sample.errors["/proc/diskstats"], "InvalidData");
+        assert_eq!(sample.disks.len(), 2);
+        assert_eq!(sample.disks["sda"].read_bytes, 13 * 512);
+        assert_eq!(sample.disks["sdd"].write_bytes, 20 * 512);
+    }
+
+    #[test]
+    fn disk_removed_while_reading_does_not_keep_the_previous_layer() {
+        let root = std::env::temp_dir().join(format!("insight-removed-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let before = BTreeMap::from([(OsString::from("8:0"), (1, 42))]);
+        let mut sample = System::default();
+        sample.read_disks(
+            &System::default(),
+            1.0,
+            &root,
+            &before,
+            Ok(b"8 0 sda 11 1 10 20 30 40 50 60 0 70 80\n".to_vec()),
+        );
+        fs::remove_dir(root).unwrap();
+        let disk = &sample.disks["sda"];
+        assert_eq!((disk.layer, disk.rate_status), ("unknown", "changed"));
+        assert_eq!((disk.read_bps, disk.write_bps), (None, None));
+        assert_eq!(disk.read_bytes, 5120);
+    }
+
+    #[test]
+    fn disk_read_errors_are_distinct_from_an_idle_drive() {
+        let mut sample = System::default();
+        sample.read_disks(
+            &System::default(),
+            1.0,
+            Path::new("/sys/dev/block"),
+            &BTreeMap::new(),
+            Err(ErrorKind::PermissionDenied.into()),
+        );
+        assert_eq!(sample.errors["/proc/diskstats"], "PermissionDenied");
+        assert!(sample.disks.is_empty());
+    }
+
+    #[test]
+    fn duplicate_names_mark_device_snapshots_as_incomplete() {
+        let mut sample = System::default();
+        let input = b"8 0 sda 10 3 13 5 50 7 9 30 0 100 130\n\
+                      8 0 sda 20 3 13 5 50 7 9 30 0 100 130\n\
+                      8 0 sda 21 3 13 5 50 7 9 30 0 100 130\n\
+                      8 16 sdb 22 3 13 5 50 7 9 30 0 100 130\n";
+        sample.read_disks(
+            &System::default(),
+            1.0,
+            Path::new("/sys/dev/block"),
+            &BTreeMap::new(),
+            Ok(input.to_vec()),
+        );
+        let net = b"Inter-| Receive | Transmit\n face |bytes|bytes\n\
+                    net0: 100 0 0 0 0 0 0 0 200\n\
+                    net0: 200 0 0 0 0 0 0 0 300\n\
+                    net0: 300 0 0 0 0 0 0 0 400\n\
+                    net1: 400 0 0 0 0 0 0 0 500\n";
+        sample.read_network(
+            &System::default(),
+            1.0,
+            Path::new("/sys/class/net"),
+            &BTreeMap::new(),
+            Ok(net.to_vec()),
+        );
+        assert_eq!(sample.errors["/proc/diskstats"], "InvalidData");
+        assert_eq!(sample.errors["/proc/net/dev"], "InvalidData");
+        // Neither the first nor the last conflicting row can seed a rate.
+        assert_eq!(sample.disks.keys().collect::<Vec<_>>(), ["sdb"]);
+        assert_eq!(sample.interfaces.keys().collect::<Vec<_>>(), ["net1"]);
+    }
+
+    #[test]
+    fn conflicting_disk_numbers_force_a_new_baseline_only_for_the_affected_device() {
+        let root = std::env::temp_dir().join(format!("insight-alias-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for key in ["8:0", "8:16"] {
+            let path = root.join(key);
+            fs::create_dir(&path).unwrap();
+            fs::create_dir(path.join("device")).unwrap();
+            fs::write(path.join("diskseq"), "42").unwrap();
+        }
+        let nodes = sysfs_nodes(&root);
+        let good = b"8 0 sda 2 0 9 3 4 0 10 4 0 6 7\n8 16 sdb 2 0 8 2 3 0 1 1 0 0 0\n";
+        let alias = b"8 0 renamed 2 0 10 3 4 0 10 4 0 6 7\n";
+        let mut partial = System::default();
+        partial.read_disks(
+            &System::default(),
+            1.0,
+            &root,
+            &nodes,
+            Ok([&good[..], alias].concat()),
+        );
+        assert_eq!(partial.errors["/proc/diskstats"], "InvalidData");
+        assert_eq!(partial.disks.keys().collect::<Vec<_>>(), ["sdb"]);
+        let mut recovered = System::default();
+        recovered.read_disks(&partial, 1.0, &root, &nodes, Ok(good.to_vec()));
+        assert!(recovered.errors.is_empty());
+        assert_eq!(recovered.disks["sda"].rate_status, "baseline");
+        assert_eq!(recovered.disks["sda"].read_bps, None);
+        assert_eq!(recovered.disks["sdb"].read_bps, Some(0.0));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn disk_unreadable_device_link_is_not_classified_as_a_virtual_disk() {
+        let path = std::env::temp_dir().join(format!("insight-unknown-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("diskseq"), "31").unwrap();
+        std::os::unix::fs::symlink("device", path.join("device")).unwrap();
+        let mut disk = Disk::parse("8 0 sda 10 3 13 5 50 7 9 30 0 100 130").unwrap();
+        disk.classify(&path);
+        fs::remove_file(path.join("device")).unwrap();
+        fs::remove_dir_all(path).unwrap();
+        assert_eq!(
+            (disk.layer, disk.rate_status),
+            ("unknown", "unknown_identity")
+        );
+    }
 
     #[test]
     fn disk_delta_uses_512_byte_sectors_and_read_write_completions() {
@@ -690,14 +904,14 @@ mod tests {
             link
         };
         create();
-        let original = net_nodes(&root);
+        let original = sysfs_nodes(&root);
         let first = read(&original, 20);
         fs::rename(&path, root.join("previous")).unwrap();
         create();
         let during = read(&original, 60);
         assert_eq!(during.rate_status, "changed");
         assert_eq!(during.physical, None);
-        let replacement = net_nodes(&root);
+        let replacement = sysfs_nodes(&root);
         let mut second = read(&replacement, 170);
         assert_eq!(first.index, Some(7));
         assert_eq!(first.index, second.index);
