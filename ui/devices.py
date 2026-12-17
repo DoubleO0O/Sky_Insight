@@ -159,6 +159,14 @@ def storage(system, hw, binary):
     mounts = []
     for m in hw.get("mounts", ()):
         dev = names.get(m["device"], m["device"])
+        if m["type"] == "btrfs":
+            members = m.get("members")
+            if not members:
+                dev = "成员设备未确认"
+            elif all(names.get(number) == name for name, number in members.items()):
+                dev = "可见成员 " + "、".join(sorted(members))
+            else:
+                dev = "设备已变化，成员待核对"
         mounts.append(
             (
                 m["mount"],

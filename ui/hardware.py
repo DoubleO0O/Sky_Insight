@@ -192,8 +192,29 @@ def mount_name(value):
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), value)
 
 
-def mount_points():
+def btrfs_members(root):
+    # A Btrfs subvolume can have a synthetic st_dev. Its mount source names
+    # just one member, while sysfs links every visible block device.
+    index = {}
+    try:
+        for directory in (root / "fs/btrfs").glob("*/devices"):
+            members = {}
+            for node in directory.iterdir():
+                dev = text(node / "dev")
+                if not dev or not re.fullmatch(r"[0-9]+:[0-9]+", dev) or len(members) >= 256:
+                    members.clear()
+                    break
+                members[node.name] = dev
+            for name in members:
+                index[name] = members if name not in index else None
+    except OSError:
+        return {}
+    return index
+
+
+def mount_points(root=Path("/sys")):
     result = []
+    btrfs = None
     try:
         with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as info:
             for line in info:
@@ -209,6 +230,12 @@ def mount_points():
                     continue
                 where = mount_name(fields[4])
                 item = {"device": fields[2], "mount": where, "type": fstype[0]}
+                if fstype[0] == "btrfs" and len(fstype) > 1:
+                    if btrfs is None:
+                        btrfs = btrfs_members(root)
+                    source = mount_name(fstype[1])
+                    if source.startswith("/dev/") and (members := btrfs.get(source[5:])):
+                        item["members"] = members
                 try:
                     st = os.statvfs(where)
                     item.update(capacity=st.f_frsize * st.f_blocks, available=st.f_frsize * st.f_bavail)

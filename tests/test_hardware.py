@@ -157,3 +157,39 @@ class HardwareTests(unittest.TestCase):
 
     def test_mount_escape_only_decodes_octal_kernel_escapes(self):
         self.assertEqual(hardware.mount_name(r"/one\040two\134x"), "/one two\\x")
+
+    def test_btrfs_mount_uses_verified_members_not_synthetic_filesystem_number(self):
+        from unittest.mock import mock_open
+
+        devices = self.root / "fs/btrfs/sample/devices"
+        self.put(devices / "vda3/dev", "254:3")
+        self.put(devices / "vdb1/dev", "254:17")
+        self.put(self.root / "fs/btrfs/other/devices/vdc/dev", "254:32")
+        info = "69 1 0:34 / / rw - btrfs /dev/vda3 rw,subvolid=5\n"
+        with patch("builtins.open", mock_open(read_data=info)):
+            mounts = hardware.mount_points(self.root)
+        self.assertEqual(mounts[0]["device"], "0:34")
+        self.assertEqual(mounts[0]["members"], {"vda3": "254:3", "vdb1": "254:17"})
+        disks = {
+            "a": {"name": "vda3", "major": 254, "minor": 3, "layer": "partition"},
+            "b": {"name": "vdb1", "major": 254, "minor": 17, "layer": "partition"},
+        }
+        rows = list(storage({"disks": disks}, {"mounts": mounts}, True))[-1][1]
+        self.assertIn("vda3、vdb1", rows[0][1])
+        self.assertNotIn("0:34", rows[0][1])
+        disks["b"]["name"] = "reused"
+        rows = list(storage({"disks": disks}, {"mounts": mounts}, True))[-1][1]
+        self.assertIn("待核对", rows[0][1])
+        self.assertNotIn("reused", rows[0][1])
+
+    def test_unverified_subvolume_source_does_not_identify_a_disk(self):
+        from unittest.mock import mock_open
+
+        self.put(self.root / "fs/btrfs/sample/devices/vda3/dev", "254:3")
+        info = "69 1 0:34 / / rw - btrfs /private/vda3 rw\n"
+        with patch("builtins.open", mock_open(read_data=info)):
+            mounts = hardware.mount_points(self.root)
+        self.assertNotIn("members", mounts[0])
+        self.assertNotIn("private", str(mounts))
+        row = next(storage({}, {"mounts": mounts}, True))[1][0]
+        self.assertIn("未确认", row[1])
