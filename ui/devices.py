@@ -89,13 +89,17 @@ def graphics(hw, binary, processes):
             if len(names) > 1:
                 owner = "共享  " + owner
             engines = []
-            for key in client["engines"]:
+            for key in sorted(client["engines"].keys() | client.get("cycles", {}).keys()):
                 capacity = client.get("capacity", {}).get(key, 1)
-                engines.append(f"{key} ×{capacity}  {percent(client.get('usage', {}).get(key))}")
-            ram = "   ".join(
-                f"{region} {size(amount, binary)}" for region, amount in client["memory"].items()
-            )
-            clients.append((owner, "   ".join(engines) or "引擎计数不可用", ram or "无驻留统计"))
+                basis = {"time": "忙碌时间", "cycles": "设备周期", "maxfreq": "最高频率折算"}.get(
+                    client.get("basis", {}).get(key), "缺少有效区间"
+                )
+                engines.append(f"{key} ×{capacity}  {percent(client.get('usage', {}).get(key))} · {basis}")
+            ram = []
+            for field, label in (("memory", "驻留"), ("allocated", "申请"), ("shared", "共享")):
+                for region, amount in client.get(field, {}).items():
+                    ram.append(f"{region} {label} {size(amount, binary)}")
+            clients.append((owner, "   ".join(engines) or "引擎计数不可用", "   ".join(ram) or "无显存统计"))
         if clients:
             yield "DRM 客户端  ·  单引擎 100%，共享对象只列一次", clients
     if hw.get("truncated"):

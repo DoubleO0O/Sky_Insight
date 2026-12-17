@@ -252,18 +252,42 @@ def drm_record(content):
     device = fields.get("drm-pdev", "").strip()
     if not client.isdecimal() or not PCI.fullmatch(device):
         return None
-    row = {"device": device, "client": int(client), "engines": {}, "memory": {}, "capacity": {}}
+    row = {
+        "device": device,
+        "client": int(client),
+        "engines": {},
+        "memory": {},
+        "capacity": {},
+        "cycles": {},
+        "total_cycles": {},
+        "max_hz": {},
+        "shared": {},
+        "allocated": {},
+    }
     units = {"B": 1, "KiB": 1024, "MiB": 1048576}
+    frequency = {"Hz": 1, "kHz": 1000, "KHz": 1000, "MHz": 1000000}
     for field, data in fields.items():
         parts = data.split()
         if not parts or len(parts) > 2 or not parts[0].isdecimal():
             continue
         value = int(parts[0])
         unit = parts[1] if len(parts) == 2 else "B"
-        if field.startswith("drm-engine-capacity-") and len(parts) == 1 and value:
-            row["capacity"][field.removeprefix("drm-engine-capacity-")] = value
+        if field.startswith("drm-engine-capacity-"):
+            if len(parts) == 1 and value:
+                row["capacity"][field.removeprefix("drm-engine-capacity-")] = value
         elif field.startswith("drm-engine-") and unit == "ns":
             row["engines"][field.removeprefix("drm-engine-")] = value
+        elif field.startswith("drm-total-cycles-"):
+            if len(parts) == 1:
+                row["total_cycles"][field.removeprefix("drm-total-cycles-")] = value
+        elif field.startswith("drm-cycles-") and len(parts) == 1:
+            row["cycles"][field.removeprefix("drm-cycles-")] = value
+        elif field.startswith("drm-maxfreq-") and unit in frequency and value > 0:
+            row["max_hz"][field.removeprefix("drm-maxfreq-")] = value * frequency[unit]
+        elif field.startswith("drm-total-") and unit in units:
+            row["allocated"][field.removeprefix("drm-total-")] = value * units[unit]
+        elif field.startswith("drm-shared-") and unit in units:
+            row["shared"][field.removeprefix("drm-shared-")] = value * units[unit]
         elif field.startswith("drm-resident-") and unit in units:
             row["memory"][field.removeprefix("drm-resident-")] = value * units[unit]
         elif field.startswith("drm-memory-") and unit in units:
@@ -320,6 +344,7 @@ def sample(mode):
     return {
         "mode": mode,
         "time": time.clock_gettime(time.CLOCK_BOOTTIME),
+        "monotonic": time.monotonic(),
         "wall_ms": int(time.time() * 1000),
         "cards": cards,
         "gpu_busy": max(values, default=None),

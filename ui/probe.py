@@ -23,23 +23,64 @@ def current(last, mode, now):
     return last
 
 
+def counter_delta(other, row, field, engine):
+    value = row.get(field, {}).get(engine)
+    baseline = other.get(field, {}).get(engine)
+    if value is None or baseline is None:
+        return None
+    if value < baseline:
+        # Linux DRM allows transient decreases. A return to the previous
+        # high water mark must not be charged as new usage.
+        row[field][engine] = baseline
+        return None
+    return value - baseline
+
+
+def engine_rate(other, row, engine, elapsed):
+    capacity = row.get("capacity", {}).get(engine, 1)
+    if capacity != other.get("capacity", {}).get(engine, 1) or capacity <= 0:
+        return None
+    if engine in row["engines"]:
+        busy = counter_delta(other, row, "engines", engine)
+        basis, scale = "time", elapsed * 1e9
+    else:
+        busy = counter_delta(other, row, "cycles", engine)
+        if engine in row.get("total_cycles", {}):
+            if engine in row.get("max_hz", {}) or engine in other.get("max_hz", {}):
+                return None
+            basis, scale = "cycles", counter_delta(other, row, "total_cycles", engine)
+        else:
+            maximum = row.get("max_hz", {}).get(engine)
+            if not maximum or maximum != other.get("max_hz", {}).get(engine):
+                return None
+            if engine in other.get("total_cycles", {}):
+                return None
+            basis, scale = "maxfreq", maximum * elapsed
+    if busy is None or not scale or busy > scale * capacity:
+        return None
+    return basis, busy * 100 / scale
+
+
 def client_rates(previous, result):
     """Per engine class, one fully occupied engine contributes 100%."""
     elapsed = result["time"] - previous.get("time", result["time"])
+    if "monotonic" in result and "monotonic" in previous:
+        active = result["monotonic"] - previous["monotonic"]
+        if abs(active - elapsed) > 0.1:
+            elapsed = 0
+        else:
+            elapsed = active
     old = {(r["device"], r["client"]): r for r in previous.get("clients", ())}
     for row in result.get("clients", ()):
         row["usage"] = {}
+        row["basis"] = {}
         other = old.get((row["device"], row["client"]))
         if not other or elapsed <= 0 or not any(o in other["owners"] for o in row["owners"]):
             continue
-        for engine, value in row["engines"].items():
-            baseline = other["engines"].get(engine)
-            if baseline is not None and value < baseline:
-                # DRM counters can transiently decrease. Retain their high water
-                # mark so the recovery does not bill the same busy time twice.
-                row["engines"][engine] = baseline
-            elif baseline is not None:
-                row["usage"][engine] = (value - baseline) / (elapsed * 10_000_000)
+        for engine in row["engines"].keys() | row.get("cycles", {}).keys():
+            reading = engine_rate(other, row, engine, elapsed)
+            if reading is not None:
+                row["basis"][engine], row["usage"][engine] = reading
 
 
 class Probe:

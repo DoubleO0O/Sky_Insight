@@ -14,12 +14,12 @@ class HardwareTests(unittest.TestCase):
     def test_cpu_timing_message_distinguishes_baseline_skew_and_idle(self):
         frame = {"cores": {"cpu0": None}, "cpu": None}
         self.assertIn("基线", cpu_caption(frame))
-        frame["cpu"] = dict(busy=None, iowait=None, elapsed_ticks=67, expected_ticks=100.0)
+        frame["cpu"] = {"busy": None, "iowait": None, "elapsed_ticks": 67, "expected_ticks": 100.0}
         self.assertIn("计时异常", cpu_caption(frame))
-        rows = dict((name, (value, hint)) for name, value, hint in next(processor(frame, True))[1])
+        rows = {name: (value, hint) for name, value, hint in next(processor(frame, True))[1]}
         self.assertEqual(rows["整机忙碌"][0], "—")
         self.assertEqual(rows["CPU 计时"][0], "67 / 100.0")
-        frame["cpu"] = dict(busy=0, iowait=0, elapsed_ticks=100, expected_ticks=100.0)
+        frame["cpu"] = {"busy": 0, "iowait": 0, "elapsed_ticks": 100, "expected_ticks": 100.0}
         self.assertIn("0.0%", cpu_caption(frame))
 
     def setUp(self):
@@ -109,6 +109,22 @@ class HardwareTests(unittest.TestCase):
         )
         self.assertEqual(entry["memory"], {"vram": 1048576, "system": 1024})
         self.assertEqual(entry["capacity"], {"copy": 4})
+
+    def test_drm_cycle_clocks_do_not_become_memory_regions(self):
+        entry = hardware.drm_record(
+            "drm-pdev: 0000:01:00.0\ndrm-client-id: 11\n"
+            "drm-cycles-video: 500\ndrm-total-cycles-video: 900\n"
+            "drm-cycles-render: 4333\ndrm-maxfreq-render: 1700 MHz\n"
+            "drm-maxfreq-compute: 900000 KHz\ndrm-maxfreq-copy: 1 kHz\n"
+            "drm-maxfreq-unknown: 1 GHz\ndrm-cycles-invalid: 800 ns\n"
+            "drm-total-vram: 80 MiB\ndrm-resident-vram: 40 MiB\ndrm-shared-vram: 25 MiB\n"
+        )
+        self.assertEqual(entry["cycles"], {"video": 500, "render": 4333})
+        self.assertEqual(entry["total_cycles"], {"video": 900})
+        self.assertEqual(entry["max_hz"], {"render": 1700000000, "compute": 900000000, "copy": 1000})
+        self.assertEqual(entry["memory"], {"vram": 40 << 20})
+        self.assertEqual(entry["shared"], {"vram": 25 << 20})
+        self.assertEqual(entry["allocated"], {"vram": 80 << 20})
 
     def test_missing_sysfs_cpu_uses_individual_proc_fallback(self):
         from unittest.mock import mock_open
