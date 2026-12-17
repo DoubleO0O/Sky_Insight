@@ -14,8 +14,8 @@ from details import (
     inspect_task,
     observed_identity,
     parse_memory,
+    process_request,
     read_connections,
-    reveal_arguments,
     verify_path,
 )
 
@@ -86,9 +86,6 @@ class DetailsTests(unittest.TestCase):
                 result = inspect_task(observed_identity(os.getpid()), "files")
                 file = next(r for r in result["files"] if r["fd"] == handle.fileno())
                 self.assertEqual(verify_path(file), str(path))
-                self.assertEqual(
-                    reveal_arguments(file), ["/usr/bin/sky-harbor", "--select", "--", str(path)]
-                )
                 path.rename(path.with_suffix(".old"))
                 with self.assertRaises(Changed):
                     verify_path(file)
@@ -118,4 +115,19 @@ class DetailsTests(unittest.TestCase):
 
     def test_only_absolute_concrete_files_can_be_revealed(self):
         with self.assertRaises(Changed):
-            reveal_arguments({"path": "--danger", "inode": 12, "device": 9})
+            verify_path({"path": "--danger", "inode": 12, "device": 9})
+
+    def test_a_local_file_never_becomes_an_unverified_launcher_argument(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "只在本次登录中显示.txt"
+            path.touch()
+            info = path.stat()
+            record = {"path": str(path), "inode": info.st_ino, "device": info.st_dev}
+            with (
+                patch("os.access", return_value=True),
+                patch.dict(os.environ, {"WAYLAND_DISPLAY": "", "DBUS_SESSION_BUS_ADDRESS": ""}),
+            ):
+                reply = process_request({"kind": "reveal", "record": record})
+            self.assertNotIn("argv", reply)
+            self.assertIn("error", reply)
+            self.assertNotIn(str(path), str(reply))

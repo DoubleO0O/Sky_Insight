@@ -180,10 +180,6 @@ def verify_path(record):
     return path
 
 
-def reveal_arguments(record):
-    return ["/usr/bin/sky-harbor", "--select", "--", verify_path(record)]
-
-
 def scan_descriptors(base, kind):
     files, warnings, sockets = [], [], {}
     missed = 0
@@ -361,10 +357,9 @@ def process_request(request):
     if request["kind"] == "owners":
         return file_users(request["path"])
     if request["kind"] == "reveal":
-        args = reveal_arguments(request["record"])
-        if not os.access(args[0], os.X_OK):
-            raise Changed("尚未安装 Sky Harbor，可在详情中复制文件路径")
-        return {"argv": args}
+        from harbor import reveal
+
+        return reveal(request["record"])
     return inspect_task(request["key"], request["kind"])
 
 

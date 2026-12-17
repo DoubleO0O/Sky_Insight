@@ -15,7 +15,7 @@ TABS = ("basic", "memory", "files", "connections")
 NOTES = {
     "basic": "CPU 按单核 100% 计，常驻内存是包含共享页的快速估算。读写量为内核记账值，可能受缓存影响。",
     "memory": "按需读取 smaps_rollup。PSS 按共享者分摊。USS 估计为 Private_Clean + Private_Dirty。单列 hugetlb，不计入 USS 或 PSS。",
-    "files": "只列有权访问的普通文件和目录。定位前会核对路径、设备和 inode。仅传递所选文件给本地 Sky Harbor。",
+    "files": "只列有权访问的普通文件和目录。定位前核对文件身份，只向同一登录中的 Sky Harbor 发送选中的路径。",
     "connections": "本机地址在左，对端在右。选中已建立的 TCP 连接，可单次测量收发速率。连接可能由多个进程共享，无法确认各自用量。",
 }
 
@@ -105,7 +105,8 @@ def sheet(app, title, width=800, height=590):
 class Inspector:
     def __init__(self, app, key):
         self.app, self.key = app, key
-        self.reader = Reader("details.py")
+        self.reader = Reader("details.py", timeout=6)
+        self.locating = False
         self.traffic = Reader("details.py", timeout=4)
         self.consent = None
         self.location = None
@@ -159,9 +160,13 @@ class Inspector:
         self.reload()
 
     def set_location(self, record):
+        if self.locating and record is not self.location:
+            self.reader.stop()
+            self.locating = False
+            self.status.set_text("已切换选择。若上次请求已发出，请在 Harbor 中核对。")
         self.location = record
         self.reveal.set_visible(self.tab in ("basic", "files"))
-        self.reveal.set_sensitive(bool(record))
+        self.reveal.set_sensitive(bool(record) and not self.locating)
         self.path.set_visible(bool(record))
         text = display(record["path"]) if record else ""
         self.path.set_text(text)
@@ -244,32 +249,20 @@ class Inspector:
         )
 
     def reveal_file(self, *_):
-        if not self.location:
+        if not self.location or self.locating:
             return
-        self.status.set_text("正在核对文件身份…")
-        self.reader.read({"kind": "reveal", "record": self.location}, self.launch)
+        self.locating = True
+        self.reveal.set_sensitive(False)
+        self.status.set_text("正在核对文件和 Harbor 的登录会话…")
+        self.reader.read({"kind": "reveal", "record": self.location}, self.revealed)
 
-    def launch(self, reply):
-        if "error" in reply:
-            self.status.set_text(reply["error"])
-            return
-        try:
-            child = Gio.Subprocess.new(
-                reply["argv"], Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE
-            )
-        except GLib.Error:
-            self.status.set_text("无法启动 Sky Harbor")
-            return
-        self.status.set_text("已发送定位请求，请在 Sky Harbor 中核对")
-
-        def finished(proc, result):
-            try:
-                proc.wait_check_finish(result)
-            except GLib.Error:
-                if self.app.inspector is self:
-                    self.status.set_text("Sky Harbor 未能完成定位，请检查版本和文件权限")
-
-        child.wait_check_async(None, finished)
+    def revealed(self, reply):
+        self.locating = False
+        self.reveal.set_sensitive(bool(self.location))
+        if reply.get("accepted") is True:
+            self.status.set_text("本次登录的 Harbor 已接受请求，请在窗口中核对")
+        else:
+            self.status.set_text(reply.get("error", "无法确认定位结果，请查看 Harbor 窗口"))
 
     def reload(self, *_):
         self.cancel_usage()
@@ -326,7 +319,9 @@ class Inspector:
                 ("应用单元", (p.get("scope") or "归属未知").split("/")[-1], "按系统分组"),
             ]
             if member := p.get("gallery"):
-                info.append(("应用线索", task_name(p), f"主程序 PID {member['pid']} · 根据本机入口及父子关系识别"))
+                info.append(
+                    ("应用线索", task_name(p), f"主程序 PID {member['pid']} · 根据本机入口及父子关系识别")
+                )
             io_rows = []
             for key, title in (
                 ("logical_read", "逻辑读取"),
