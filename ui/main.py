@@ -22,7 +22,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from controls import ProcessControls
-from feed import Feed, fresh
+from feed import Feed, boot_ms, fresh
 from model import ProcessTable, SORTS, cpu_caption, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
 
@@ -48,6 +48,7 @@ class Monitor(Gtk.Application):
         self.stream_error = None
         self.restarting = False
         self.last_sample = None
+        self.first_search = None
         self.watch_source = None
         self.table = ProcessTable()
         self.current_page = "tasks" if emergency else "overview"
@@ -176,12 +177,12 @@ class Monitor(Gtk.Application):
         title.append(button("手动刷新", self.refresh, "前进一步  F5", icon="view-refresh-symbolic"))
         self.content.append(title)
 
-        self.metrics = box(spacing=12, homogeneous=True)
-        self.cpu = Metric("处理器  CPU", (0.14, 0.43, 0.91), "整机忙碌时间，不计 idle 与 iowait。曲线显示最近 60 次刷新。")
-        self.memory = Metric("物理内存", (0.04, 0.65, 0.54), "已用 = MemTotal − MemAvailable。进程 RSS 含共享页，不能直接相加。")
-        self.metrics.append(self.cpu.widget)
-        self.metrics.append(self.memory.widget)
         if not self.emergency:
+            self.metrics = box(spacing=12, homogeneous=True)
+            self.cpu = Metric("处理器  CPU", (0.14, 0.43, 0.91), "整机忙碌时间，不计 idle 与 iowait。曲线显示最近 60 次刷新。")
+            self.memory = Metric("物理内存", (0.04, 0.65, 0.54), "已用 = MemTotal − MemAvailable。进程 RSS 含共享页，不能直接相加。")
+            self.metrics.append(self.cpu.widget)
+            self.metrics.append(self.memory.widget)
             self.content.append(self.metrics)
 
         tools = box(spacing=10)
@@ -193,6 +194,10 @@ class Monitor(Gtk.Application):
         self.search = Gtk.SearchEntry(placeholder_text="搜索进程名称或 PID    Ctrl+F", hexpand=True)
         self.search.set_tooltip_text("可组合使用名称、pid:123、uid:1000 或 state:R")
         self.search.set_search_delay(70)
+        self.search.connect("changed", self.abandon_first_search)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", self.abandon_first_search)
+        self.search.add_controller(focus)
         self.search.connect("search-changed", self.search_changed)
         self.search.connect("activate", self.pick_first)
         self.search.connect("stop-search", lambda w: w.set_text(""))
@@ -477,6 +482,7 @@ class Monitor(Gtk.Application):
         return GLib.SOURCE_CONTINUE
 
     def error(self, text):
+        self.abandon_first_search()
         self.stream_error = f"{text} · 读数已过期，按 F5 重试"
         self.status.set_text(self.stream_error)
         self.status.add_css_class("warning")
@@ -535,10 +541,16 @@ class Monitor(Gtk.Application):
             self.record.background.sampling.update(frame, self.timeline, self.feed, self.record.recorder)
             self.record.receive(point)
             self.dashboard.refresh(force=recovering)
+        pending, self.first_search = self.first_search, None
         painted = self.table.accept(frame)
         if self.current_page == "links":
             self.links.sampled()
         if self.current_page == "tasks":
+            if (pending and painted and not self.table.frozen and pending[0] == self.search.get_text()
+                    and self.search_focused() and fresh(pending[1], 1000)):
+                self.pick_first()
+                if self.table.selected is not None:
+                    return
             if painted or recovering:
                 self.render()
         else:
@@ -577,13 +589,14 @@ class Monitor(Gtk.Application):
             self.status.add_css_class("warning")
         else:
             self.status.remove_css_class("warning")
-        cpu, mem = frame["cpu"], frame["memory"]
-        self.cpu.update(percent(cpu and cpu["busy"]),
-                        cpu_caption(frame),
-                        [p[0] for p in table.trace])
-        self.memory.update(size(mem and mem["used"], table.binary),
-                           f"共 {size(mem and mem['total'], table.binary)}    可用 {size(mem and mem['available'], table.binary)}",
-                           [p[1] for p in table.trace])
+        if not self.emergency:
+            cpu, mem = frame["cpu"], frame["memory"]
+            self.cpu.update(percent(cpu and cpu["busy"]),
+                            cpu_caption(frame),
+                            [p[0] for p in table.trace])
+            self.memory.update(size(mem and mem["used"], table.binary),
+                               f"共 {size(mem and mem['total'], table.binary)}    可用 {size(mem and mem['available'], table.binary)}",
+                               [p[1] for p in table.trace])
         scale = "整机 100%" if table.normalized else "单核 100%"
         window = f"{frame['window_ms'] / 1000:.2f} 秒" if frame["window_ms"] else "建立基线"
         self.footer.set_text(f"显示 {len(table.rows)} 项  ·  当前 {len(table.live)} 个进程  ·  CPU {scale}  ·  采样间隔 {window}  ·  未读 {frame['unreadable']}  ·  跳帧 {frame['dropped'] + (self.feed.dropped if self.feed else 0)}")
@@ -593,8 +606,23 @@ class Monitor(Gtk.Application):
         self.table.rebuild()
         self.render()
 
+    def abandon_first_search(self, *_):
+        self.first_search = None
+
+    def search_focused(self):
+        focused = self.window.get_focus()
+        return focused is self.search or (focused is not None and focused.is_ancestor(self.search))
+
     def pick_first(self, *_):
         self.table.query = self.search.get_text()
+        # Keep only an explicit Enter pressed while the first snapshot is pending.
+        # An edit, focus change, error or first non-match consumes the request.
+        self.first_search = None
+        if self.table.frame is None:
+            if (self.table.query.strip() and not self.stream_error and self.search_focused()
+                    and not self.table.frozen and self.current_page == "tasks"):
+                self.first_search = (self.table.query, boot_ms())
+            return
         self.table.rebuild()
         if self.table.rows:
             index = next((i for i, p in enumerate(self.table.rows) if not p.get("group")), 0)
