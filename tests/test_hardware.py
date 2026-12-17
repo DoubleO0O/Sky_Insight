@@ -72,6 +72,72 @@ class HardwareTests(unittest.TestCase):
         with patch("hardware.Path.glob", side_effect=AssertionError("unexpected access")):
             self.assertEqual(hardware.gpus(self.root, "off"), [])
 
+    def attach_chip(self, device):
+        """Match both symlinks exposed by the Linux hwmon class."""
+        chip = device / "hwmon/hwmon7"
+        self.put(chip / "name", "board_sensor")
+        self.put(chip / "temp1_input", "51000")
+        self.put(chip / "fan1_input", "880")
+        (chip / "device").symlink_to(device, target_is_directory=True)
+        visible = self.root / "class/hwmon/hwmon7"
+        visible.parent.mkdir(parents=True)
+        visible.symlink_to(chip, target_is_directory=True)
+        return chip
+
+    def test_graphics_board_child_is_not_polled_as_a_motherboard_sensor(self):
+        gpu = self.root / "devices/pci0000:00/0000:01:00.0"
+        self.put(gpu / "class", "0x030200")
+        self.attach_chip(gpu / "i2c-5/5-004c")
+        for state in ("active", "resuming", "suspended", "unsupported"):
+            self.put(gpu / "power/runtime_status", state)
+            for mode in hardware.MODES:
+                with (
+                    self.subTest(mode=mode, state=state),
+                    patch.object(hardware, "sensor_value", side_effect=AssertionError("driver read")),
+                ):
+                    self.assertEqual(hardware.sensors(self.root, mode), [])
+
+    def test_unidentified_pci_parent_cannot_bypass_the_graphics_policy(self):
+        parent = self.root / "devices/pci0000:00/0000:01:00.0"
+        self.attach_chip(parent)
+        for mode in hardware.MODES:
+            with self.subTest(mode=mode):
+                self.assertEqual(hardware.sensors(self.root, mode), [])
+        self.put(parent / "class", "0x010802")
+        self.put(parent / "power/runtime_status", "active")
+        for mode in hardware.MODES:
+            with self.subTest(mode=mode):
+                rows = hardware.sensors(self.root, mode)
+                self.assertEqual({row["value"] for row in rows}, {51, 880})
+
+    def test_unreadable_pci_class_cannot_be_treated_as_safe(self):
+        pci = self.root / "devices/pci0000:00/0000:01:00.0"
+        self.put(pci / "class", "0x030000")
+        self.attach_chip(pci / "auxiliary.1")
+        original = Path.open
+
+        def hidden(path, *args, **kwargs):
+            if path == pci / "class":
+                raise PermissionError()
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", hidden):
+            self.assertEqual(hardware.sensors(self.root, "balanced"), [])
+
+    def test_platform_drm_child_does_not_expose_telemetry_with_gpu_monitoring_off(self):
+        self.attach_chip(self.root / "devices/platform/graphics/drm/card0/auxiliary.1")
+        self.assertEqual(hardware.sensors(self.root, "off"), [])
+
+    def test_broken_device_link_skips_the_chip_without_hiding_platform_sensors(self):
+        chip = self.attach_chip(self.root / "devices/platform/board")
+        (chip / "device").unlink()
+        (chip / "device").symlink_to(chip / "missing", target_is_directory=True)
+        good = self.root / "class/hwmon/hwmon8"
+        self.put(good / "name", "coretemp")
+        self.put(good / "temp1_input", "37000")
+        rows = hardware.sensors(self.root, "balanced")
+        self.assertEqual([(row["chip"], row["value"]) for row in rows], [("coretemp", 37)])
+
     def test_amd_active_status_allows_supported_counters(self):
         self.put(self.card / "vendor", "0x1002")
         self.put(self.card / "power/runtime_status", "active")

@@ -225,16 +225,49 @@ def power(root):
     return values
 
 
+def system_sensor(node, mode):
+    """Exclude GPU-owned hwmon channels, including chips on the board's I²C bus."""
+    try:
+        physical = node.resolve(strict=True)
+        link = node / "device"
+        try:
+            link.lstat()
+        except FileNotFoundError:
+            # Virtual and platform sensors may have no device link at all.
+            parent = None
+        else:
+            parent = link.resolve(strict=True)
+    except (OSError, RuntimeError):
+        # A dangling or unreadable link does not establish a safe parent.
+        return False
+
+    # Looking only at the immediate parent misses auxiliary sensors with
+    # independent driver names. PCI class is kernel metadata, not telemetry.
+    if "drm" in physical.parts or (parent is not None and "drm" in parent.parts):
+        return False
+    devices = {path for path in physical.parents if PCI.fullmatch(path.name)}
+    if parent is not None:
+        devices.update(path for path in parent.parents if PCI.fullmatch(path.name))
+        devices.add(parent)
+    for device in devices:
+        kind = text(device / "class") or ""
+        if kind.startswith("0x03"):
+            return False
+        if PCI.fullmatch(device.name) and not re.fullmatch(r"0x[0-9a-f]{6}", kind):
+            return False
+        if mode != "full" and text(device / "power/runtime_status") in (
+            "suspended",
+            "suspending",
+            "resuming",
+        ):
+            return False
+    return True
+
+
 def sensors(root, mode):
     values = []
     for node in sorted((root / "class/hwmon").glob("hwmon*")):
-        parent = node / "device"
-        kind = text(parent / "class")
-        # Skip all graphics chips here, including when graphics probing is off.
-        # Their dedicated path applies the power policy before touching telemetry.
-        if kind and kind.startswith("0x03"):
-            continue
-        if mode != "full" and text(parent / "power/runtime_status") in ("suspended", "suspending"):
+        if not system_sensor(node, mode):
             continue
         driver = text(node / "name") or node.name
         if driver.lower() in ("amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"):
