@@ -1,6 +1,9 @@
 """Exercise the same policy and identity checks used for real D-Bus calls."""
 
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,6 +57,170 @@ class Fake(Manager):
         if method == "StopUnit":
             self.item.update(state="inactive")
         return ("/org/freedesktop/systemd1/job/1",)
+
+
+class UnitFiles(Manager):
+    """Use real unit files, including the unmodified main service definition."""
+
+    def __init__(self, root, *, running=False, name="example-worker.service"):
+        self.scope = "user"
+        self.owner = ":1.5"
+        self.bus = SimpleNamespace(get_guid=lambda: "test-bus")
+        self.root = root
+        self.name = name
+        self.main = root / name
+        self.main.write_text("[Service]\nExecStart=/usr/bin/true\n")
+        self.running = running
+        self.paths = []
+        self.sent = []
+
+    def list(self, pattern):
+        self.assert_name(pattern)
+        return [
+            row(
+                name=self.name,
+                definition=str(self.main),
+                path="/example" if self.running else "",
+                load="loaded" if self.running else "unloaded",
+                state="active" if self.running else "inactive",
+            )
+        ]
+
+    def assert_name(self, name):
+        if name != self.name:
+            raise AssertionError(name)
+
+    def call(self, method, signature, args, **kwargs):
+        if method == "Get":
+            properties = {
+                "UnitPath": [str(self.root)],
+                "Id": self.name,
+                "Names": [self.name],
+                "InvocationID": [7],
+                "FragmentPath": str(self.main),
+                "SourcePath": "",
+                "DropInPaths": [str(path) for path in self.paths],
+                "CanStart": True,
+                "CanStop": True,
+                "RefuseManualStart": False,
+                "RefuseManualStop": False,
+                "NeedDaemonReload": False,
+                "Result": "success",
+                "ExecMainStatus": 0,
+            }
+            return (properties[args[1]],)
+        self.sent.append(method)
+        return ("/job/1",)
+
+    def preview(self):
+        # The GUI and the action helper exchange JSON, including revisions.
+        return json.loads(json.dumps(self.detail(self.name)))
+
+
+class ConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def change(self, folder, value="33"):
+        directory = self.root / folder
+        directory.mkdir(exist_ok=True)
+        path = directory / "limits.conf"
+        path.write_text(f"[Service]\nRuntimeMaxSec={value}\n")
+        return path
+
+    def test_unloaded_service_checks_new_drop_ins_before_start(self):
+        for folder in ("example-worker.service.d", "example-.service.d", "service.d"):
+            with self.subTest(folder=folder):
+                manager = UnitFiles(self.root)
+                before = manager.preview()
+                self.assertIn("start", actions(before))
+                self.change(folder)
+                with self.assertRaises(Refused):
+                    manager.perform(before, "start")
+                self.assertEqual(manager.sent, [])
+
+    def test_instance_checks_template_configuration(self):
+        manager = UnitFiles(self.root, name="worker@sample.service")
+        before = manager.preview()
+        self.change("worker@.service.d")
+        with self.assertRaises(Refused):
+            manager.perform(before, "enable")
+        self.assertEqual(manager.sent, [])
+
+    def test_reloaded_service_rejects_replaced_or_removed_drop_in(self):
+        manager = UnitFiles(self.root, running=True)
+        drop = self.change("example-worker.service.d")
+        manager.paths = [drop]
+        before = manager.preview()
+        self.assertIn("restart", actions(before))
+        replacement = self.change("unrelated.service.d", "44")
+        os.utime(replacement, ns=(drop.stat().st_atime_ns, drop.stat().st_mtime_ns))
+        os.replace(replacement, drop)
+        with self.assertRaises(Refused):
+            manager.perform(before, "restart")
+        refreshed = manager.preview()
+        drop.unlink()
+        manager.paths.clear()
+        with self.assertRaises(Refused):
+            manager.perform(refreshed, "restart")
+        self.assertEqual(manager.sent, [])
+
+    def test_manager_reported_drop_in_outside_the_named_directory_is_checked(self):
+        manager = UnitFiles(self.root, running=True)
+        drop = self.change("another-alias.service.d")
+        manager.paths = [drop]
+        before = manager.preview()
+        drop.write_text("[Service]\nRuntimeMaxSec=120\n")
+        with self.assertRaises(Refused):
+            manager.perform(before, "stop")
+        self.assertEqual(manager.sent, [])
+
+    def test_unrelated_edits_do_not_cancel_a_valid_confirmation(self):
+        manager = UnitFiles(self.root)
+        before = manager.preview()
+        self.change("something-else.service.d")
+        (self.root / "example-worker.service.d").mkdir()
+        (self.root / "example-worker.service.d" / "notes.txt").write_text("ignored")
+        manager.perform(before, "start")
+        self.assertEqual(manager.sent, ["StartUnit"])
+
+    def test_unverifiable_drop_ins_leave_the_service_read_only(self):
+        manager = UnitFiles(self.root, running=True)
+        folder = self.root / (manager.name + ".d")
+        folder.mkdir()
+        bad = folder / "wrong.conf"
+        bad.mkdir()
+        self.assertFalse(actions(manager.preview()))
+        bad.rmdir()
+        manager.paths = [bad]
+        self.assertFalse(actions(manager.preview()))
+        manager.paths = []
+        self.assertIn("restart", actions(manager.preview()))
+
+    def test_changed_contents_with_preserved_size_and_mtime_expire_the_preview(self):
+        manager = UnitFiles(self.root)
+        before = manager.preview()
+        previous = manager.main.stat()
+        manager.main.write_text("[Service]\nExecStart=/usr/bin/echo\n")
+        os.utime(manager.main, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        self.assertEqual(manager.main.stat().st_size, previous.st_size)
+        with self.assertRaises(Refused):
+            manager.perform(before, "start")
+        self.assertEqual(manager.sent, [])
+
+    def test_confirmation_fingerprint_does_not_contain_configuration_contents(self):
+        manager = UnitFiles(self.root)
+        self.change("example-worker.service.d", "sensitive-test-value")
+        preview = manager.preview()
+        self.assertIn("enable", actions(preview))
+        self.assertNotIn("sensitive-test-value", json.dumps(preview))
+
+    def test_over_budget_configuration_is_read_only(self):
+        manager = UnitFiles(self.root)
+        manager.main.write_bytes(b"x" * (4 * 1024 * 1024 + 1))
+        self.assertFalse(actions(manager.preview()))
 
 
 class ServiceTests(unittest.TestCase):

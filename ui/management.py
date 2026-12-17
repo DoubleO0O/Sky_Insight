@@ -53,9 +53,12 @@ def describe(item):
     result = item["result"] or "暂无执行结果"
     status = item["status"]
     detail = f"状态码 {status}" if status is not None else "尚未载入"
-    return (
+    text = (
         f"{item['description']}    ·    {item['sub']}    ·    {result}    ·    {detail}"
     )
+    if item.get("changed"):
+        text += "\n服务配置已改变或无法完整核对，暂时只读。请检查配置后重新载入。"
+    return text
 
 
 def available(item):

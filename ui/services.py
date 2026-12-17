@@ -4,6 +4,8 @@ import re
 import time
 from pathlib import Path
 
+import service_config
+
 DEST = "org.freedesktop.systemd1"
 ROOT = "/org/freedesktop/systemd1"
 CONTROL = {"start": "StartUnit", "restart": "RestartUnit", "stop": "StopUnit"}
@@ -245,6 +247,8 @@ class Manager:
             result="",
             status=None,
         )
+        names = [name]
+        loaded = []
         if item["path"]:
 
             def get(key, group="Unit"):
@@ -258,6 +262,8 @@ class Manager:
 
             if get("Id") != name:
                 raise Refused("服务别名指向了其他单元，操作已禁用")
+            names = get("Names")
+            loaded = get("DropInPaths")
             item.update(
                 invocation=get("InvocationID"),
                 definition=get("FragmentPath"),
@@ -274,17 +280,16 @@ class Manager:
             Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
         ]
         try:
-            path = Path(item["definition"])
-            if not path.is_absolute():
-                raise ValueError
-            metadata = path.stat()
-            revision.extend(
-                [
-                    metadata.st_dev,
-                    metadata.st_ino,
-                    metadata.st_mtime_ns,
-                    metadata.st_size,
-                ]
+            if name not in names:
+                raise ValueError("unit identity unavailable")
+            roots = self.call(
+                "Get",
+                "(ss)",
+                (DEST + ".Manager", "UnitPath"),
+                interface="org.freedesktop.DBus.Properties",
+            )[0]
+            revision.append(
+                service_config.revision(item["definition"], roots, names, loaded)
             )
         except (OSError, ValueError):
             item["changed"] = True
