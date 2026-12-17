@@ -37,10 +37,16 @@ class MemorySession:
         try:
             with os.fdopen(fd, "wb", closefd=False) as out:
                 out.write(header + b"\n")
-                for point in self.line.points:
+                for point in tuple(self.line.points):
                     data = encode(point)
                     if len(data) > MAX_RECORD or out.tell() + len(data) + 1 > MAX_TRANSFER:
                         raise SessionError("临时记录过大，无法切换模式")
+                    # exec discards the only live ring. Reject incompatible data
+                    # here while the user can still inspect or export the session.
+                    try:
+                        decode(data)
+                    except ArchiveError as exc:
+                        raise SessionError("临时采样无法回读，保留当前会话") from exc
                     out.write(data + b"\n")
             fcntl.fcntl(fd, fcntl.F_ADD_SEALS, SEALS)
             os.lseek(fd, 0, os.SEEK_SET)

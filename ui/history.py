@@ -1,14 +1,41 @@
 """Bounded, local sampling history. Every point is immutable and read-only."""
+
 from collections import deque
 from dataclasses import dataclass, replace
-from heapq import nlargest
 from hashlib import blake2s
+from heapq import nlargest
 from math import ceil, isfinite
 from sys import getsizeof
 
-from diagnostics import describe as describe, events as events, evidence as evidence
+from diagnostics import describe, events, evidence
 from groups import application_key, display_name, task_name
 from model import cpu_warning, identity
+
+__all__ = [
+    "CPU_DRIVERS",
+    "METRICS",
+    "PARTNER_LIMIT",
+    "SENSOR_METRICS",
+    "TASK_LIMIT",
+    "TOP",
+    "Consumer",
+    "Point",
+    "Timeline",
+    "aggregate",
+    "complete_sum",
+    "describe",
+    "digest",
+    "endpoints",
+    "events",
+    "evidence",
+    "find_consumer",
+    "gap_reason",
+    "matching_consumers",
+    "recorded_label",
+    "segments",
+    "select_peak",
+    "sensor_context",
+]
 
 TOP = 5
 TASK_LIMIT = 90_000
@@ -125,6 +152,16 @@ def endpoints(system):
     return disks, nets
 
 
+def recorded_label(value, limit):
+    """Keep untrusted display labels readable without changing process identity."""
+    if value is None:
+        return None
+    value = value[:limit]
+    if value.isprintable():
+        return value
+    return "".join(c if c.isprintable() else " " if c.isspace() else "�" for c in value)
+
+
 def digest(frame, pins, top=TOP):
     sys = frame.get("system") or {}
     disks, nets = endpoints(sys)
@@ -166,8 +203,9 @@ def digest(frame, pins, top=TOP):
             # Keep only a local opaque grouping key, not a cgroup path.
             source = f"{frame['boot']}:{task['uid']}:{scope}"
             group = blake2s(source.encode(), digest_size=16).hexdigest()
-            name = display_name(scope)
-        compact.append(Consumer(task["pid"], task["start"], task_name(task), task.get("cpu"),
+            name = recorded_label(display_name(scope), 256)
+        label = recorded_label(task_name(task), 128)
+        compact.append(Consumer(task["pid"], task["start"], label, task.get("cpu"),
                                 task.get("rss"), io.get("read"), io.get("write"), key in pins, group, name))
     cpu = frame.get("cpu") or {}
     expected = cpu.get("expected_ticks")
@@ -177,7 +215,7 @@ def digest(frame, pins, top=TOP):
                  complete_sum(disks, "read_bps"), complete_sum(disks, "write_bps"),
                  complete_sum(nets, "rx_bps"), complete_sum(nets, "tx_bps"),
                  pressure("cpu"), pressure("memory"), pressure("io"), sys.get("swap_out_bps"),
-                 gpu, tuple(compact), (len(disks), len(nets), hardware.get("gpu_state")),
+                 gpu, tuple(compact), (len(disks), len(nets), recorded_label(hardware.get("gpu_state"), 256)),
                  sys.get("swap_in_bps"), *sensor_context(hardware),
                  cpu.get("elapsed_ticks") if expected is not None else None, expected)
 

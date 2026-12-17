@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
@@ -12,6 +13,33 @@ from test_history import sample
 
 
 class SessionTests(unittest.TestCase):
+    def test_nonprinting_process_label_does_not_break_history_or_change_its_target(self):
+        line = Timeline()
+        frame = sample(1)
+        row = frame["processes"][0]
+        row.update(name="文\u00a0档\u200b", scope="/app.slice/app-含\u202e控制.service", uid=1000)
+        pin = ("demo", row["pid"], row["start"])
+        recorded = line.append(frame, {pin})
+        fd = MemorySession(line, {pin}, "balanced").seal()
+        self.addCleanup(os.close, fd)
+        restored = MemorySession.read(fd)
+        self.assertEqual(list(restored.line.points), [recorded])
+        consumer = recorded.tasks[0]
+        self.assertEqual(consumer.key(frame["boot"]), pin)
+        self.assertEqual(consumer.name, "文 档�")
+        self.assertEqual(consumer.app_name, "含�控制")
+        self.assertEqual(row["name"], "文\u00a0档\u200b")
+
+    def test_unreadable_point_refuses_handoff_before_the_live_session_is_replaced(self):
+        line = Timeline()
+        point = line.append(sample(1))
+        line.remember(replace(point, wall_ms=-1))
+        with self.assertRaises(SessionError):
+            fd = MemorySession(line, set(), "balanced").seal()
+            os.close(fd)
+        self.assertEqual(line.points[0], point)
+        self.assertEqual(len(line.points), 2)
+
     def test_sealed_transfer_keeps_limits_instances_and_gaps(self):
         line = Timeline(minutes=30)
         line.expected_ms = 500

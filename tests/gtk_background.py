@@ -68,6 +68,21 @@ def steps():
         controls.enable()
     app.record.interval.set_selected(1)
     app.record.retention.set_selected(1)
+    # Linux permits invisible characters in the kernel name of a process.
+    # Keep this test instance in the ring even when other tasks are busier.
+    key = next(k for k in app.table.live if k[1] == os.getpid())
+    app.table.pins.add(key)
+    Path("/proc/self/comm").write_text("si\u00a0test\u200b")
+    yield from wait(
+        lambda: any(
+            row.pinned and row.key(point.boot) == key and row.name == "si test�"
+            for point in app.timeline.points
+            for row in point.tasks
+        ),
+        "nonprinting label not safely recorded",
+    )
+    assert app.table.live[key]["name"] == "si\u00a0test\u200b"
+    print("PASS retained an unusual live label without changing the selected identity", flush=True)
     yield from wait(lambda: len(app.timeline.points) >= 4, "history not seeded")
     assert app.keep
     print("PASS confirmed background option and original foreground history", flush=True)
@@ -82,6 +97,7 @@ def advance(iterator):
     except Exception:
         errors.append(traceback.format_exc())
         app.quit()
+        raise
     return False
 
 
@@ -163,7 +179,7 @@ def fixture():
 with tempfile.TemporaryDirectory() as temp:
     os.environ["XDG_CONFIG_HOME"] = temp
     wait_status("没有运行")
-    absent = subprocess.run([*command, "--sampling-status"], capture_output=True, timeout=5)
+    absent = subprocess.run([*command, "--sampling-status"], capture_output=True, timeout=5, check=False)
     assert absent.returncode == 1 and "没有运行" in absent.stdout.decode()
     wait_status("没有运行")
     fixture()
