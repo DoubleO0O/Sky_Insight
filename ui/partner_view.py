@@ -24,9 +24,13 @@ NOTES = {
     "gallery": "没有任务接口时，仍可在应用与进程中搜索 Gallery，在历史中搜索“解码器”。",
     "modules": "仅显示服务提供的模块、来源和状态。安装和卸载请在模块管理器中完成。",
 }
+CATALOGUE = "只读查询 Gallery 的系统包和个人选择。前往 Gallery 后按 Ctrl+, 打开“格式与组件”。"
 
 
 def summary(item):
+    if "package" in item:
+        version = item["version"] or "—"
+        return f"{item['title']}    ·    {item['status']}    ·    {version}    ·    {item['package']}"
     if "state" in item:
         return f"{item['id']}    ·    {item['version']}    ·    {SOURCES[item['source']]}    ·    {STATES[item['state']]}"
     if "slot" in item:
@@ -46,6 +50,7 @@ class DesktopLinks:
         self.app = app
         self.reader = Reader("partner_job.py", timeout=3)
         self.data = None
+        self.catalogue = False
         self.sending = False
         self.timer = None
         self.members = {}
@@ -59,8 +64,13 @@ class DesktopLinks:
         self.refresh = button("重新读取", self.reload, icon="view-refresh-symbolic")
         heading.append(self.refresh)
         self.widget.append(heading)
-        self.note = label("", "caption", wrap=True)
-        self.widget.append(self.note)
+        description = box()
+        self.note = label("", "caption", wrap=True, hexpand=True)
+        description.append(self.note)
+        self.components = button("读取 Gallery 组件", self.toggle_catalogue)
+        self.components.set_visible(False)
+        description.append(self.components)
+        self.widget.append(description)
         self.status = label("", wrap=True, selectable=True, max_width_chars=70)
         self.widget.append(self.status)
         self.list = PickList()
@@ -81,7 +91,7 @@ class DesktopLinks:
         self.widget.append(panel)
         self.widget.append(
             label(
-                "仅按需查询当前用户的本地会话。离开此页清空列表，联动内容不写入历史或报告。",
+                "仅按需读取本地信息。离开此页清空列表，联动内容不写入历史或报告。",
                 "caption",
                 wrap=True,
             )
@@ -105,15 +115,35 @@ class DesktopLinks:
     def close(self):
         self.reader.stop()
         self.sending = False
+        self.catalogue = False
         self.clear()
         self.picker.set_sensitive(True)
         self.refresh.set_sensitive(True)
 
-    def reload(self, *_):
+    def toggle_catalogue(self, *_):
+        if self.kind == "gallery" and self.app.current_page == "links":
+            self.catalogue = not self.catalogue
+            self.reload()
+
+    def reload(self, source=None, *_):
         if self.sending or self.app.current_page != "links":
             return
+        if source is self.picker or self.kind != "gallery":
+            self.catalogue = False
         self.clear()
         kind = self.kind
+        self.components.set_visible(kind == "gallery")
+        title = "返回任务列表" if self.catalogue else "读取 Gallery 组件"
+        self.components.set_label(title)
+        self.components.set_tooltip_text(title)
+        self.components.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        if self.catalogue:
+            from gallery_catalogue import snapshot
+
+            self.note.set_text(CATALOGUE)
+            self.status.set_text("正在读取 Gallery 组件…")
+            self.reader.read_task(snapshot, self.loaded)
+            return
         self.note.set_text(NOTES[kind])
         self.status.set_text("正在核对当前会话和接口版本…")
         self.reader.read({"provider": kind}, self.loaded)
@@ -125,9 +155,12 @@ class DesktopLinks:
         self.data = result
         items = result["items"]
         self.list.update(items, summary)
-        self.status.set_text(
-            f"接口版本 1    ·    已读取 {len(items)} 项。列表为查询时的快照，30 秒后需刷新。"
-        )
+        if self.catalogue:
+            installed = sum(item["version"] is not None for item in items)
+            source = f"Gallery {result['core']}    ·    已安装 {installed} / {len(items)} 个组件"
+        else:
+            source = f"接口版本 1    ·    已读取 {len(items)} 项"
+        self.status.set_text(f"{source}。列表为查询时的快照，30 秒后需刷新。")
         self.timer = GLib.timeout_add(500, self.check_age)
         self.sampled()
 
@@ -143,7 +176,7 @@ class DesktopLinks:
     def sampled(self):
         if not self.data:
             return
-        if self.kind != "modules":
+        if self.kind != "modules" and not self.catalogue:
             frame = self.app.table.latest if self.app.samples_current() else None
             self.members, self.shared = verified_members(
                 self.data["items"], self.data["session"][1], frame, os.geteuid()
@@ -156,12 +189,22 @@ class DesktopLinks:
     def update(self, *_):
         selected = self.list.selected()
         self.open.set_visible(self.kind in ("mirror", "modules"))
-        self.open.set_label("定位窗口" if self.kind == "mirror" else "前往模块管理")
+        action = "定位窗口" if self.kind == "mirror" else "前往模块管理"
+        self.open.set_label(action)
+        self.open.update_property([Gtk.AccessibleProperty.LABEL], [action])
         self.open.set_tooltip_text("仅向本次查询的会话服务发送定位请求")
         allowed = bool(self.data and self.data["navigate"] and not self.sending and selected)
         self.title.set_text(summary(selected) if selected else "选择一项查看详情")
         if not selected:
-            detail = NOTES[self.kind]
+            detail = (
+                "个人选择与安装状态分开显示。此查询不验证解码能力。" if self.catalogue else NOTES[self.kind]
+            )
+        elif self.catalogue:
+            choice = "已选用" if selected["selected"] else "未选用"
+            origin = "系统软件包" if selected["version"] else "未登记安装"
+            detail = (
+                f"{selected['package']}    ·    {origin}    ·    个人设置{choice}。本次未验证解码能力。"
+            )
         elif self.kind == "modules":
             detail = "模块信息来自当前会话服务，未在本地另行核实软件包签名。"
         else:

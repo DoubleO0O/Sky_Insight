@@ -22,12 +22,21 @@ class Reader:
             self.cancel = None
 
     def read(self, request, done):
+        self.read_task(lambda token: self.run(token, request), done)
+
+    def read_task(self, work, done):
+        """Replace a pending request, including a bounded local read with its own protocol."""
         self.stop()
         token = Event()
         self.cancel = token
-        Thread(target=self.run, args=(token, request, done), name="sky-lookup", daemon=True).start()
 
-    def run(self, token, request, done):
+        def worker():
+            result = work(token)
+            GLib.idle_add(self.deliver, token, done, result)
+
+        Thread(target=worker, name="sky-lookup", daemon=True).start()
+
+    def run(self, token, request):
         try:
             with subprocess.Popen(
                 self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
@@ -53,7 +62,7 @@ class Reader:
             result = {"error": "读取超时，其他监控仍在运行"}
         except (OSError, ValueError, TypeError):
             result = {"error": "暂时无法读取，其他监控仍在运行"}
-        GLib.idle_add(self.deliver, token, done, result)
+        return result
 
     def deliver(self, token, done, result):
         if token is self.cancel and not token.is_set():

@@ -6,6 +6,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from unittest.mock import patch
 
 if os.environ.get("SKY_TEST_SESSION") != "isolated":
     raise SystemExit("Use a private display and session bus")
@@ -72,6 +73,41 @@ def steps():
         assert not panel.open.get_sensitive() and not panel.list.items
     yield from until(lambda: app.table.latest["sequence"] > before)
     print("PASS independent monitoring during failed queries")
+    sample = {
+        "package": "sky-gallery-editor",
+        "title": "轻编辑",
+        "version": "0.1.0-25",
+        "selected": False,
+        "status": "已安装停用",
+    }
+    from partners import clock_ms
+
+    result = {"core": sample["version"], "items": [sample], "at_ms": clock_ms(), "navigate": False}
+    with patch("gallery_catalogue.snapshot", return_value=result) as read:
+        panel.picker.set_selected(2)
+        yield from until(lambda: panel.reader.cancel is None)
+        assert not read.called and panel.components.get_visible()
+        panel.components.emit("clicked")
+        yield from until(lambda: panel.reader.cancel is None)
+        assert read.call_count == 1 and "已安装 1 / 1" in panel.status.get_text()
+        panel.list.selection.set_selected(0)
+        assert "已安装停用" in panel.title.get_text() and "个人设置未选用" in panel.details.get_text()
+        assert not panel.open.get_visible() and not panel.open.get_sensitive() and not panel.members
+        assert panel.components.get_label() == "返回任务列表"
+        panel.reload()
+        yield from until(lambda: panel.reader.cancel is None)
+        assert read.call_count == 2
+        panel.data["at_ms"] -= 60_000
+        yield from until(lambda: panel.data is None)
+        assert not panel.list.items and "过期" in panel.status.get_text()
+        panel.components.emit("clicked")
+        yield from until(lambda: panel.reader.cancel is None)
+        assert not panel.catalogue and read.call_count == 2
+        panel.components.emit("clicked")
+        panel.picker.set_selected(3)
+        yield from until(lambda: panel.reader.cancel is None)
+        assert not panel.catalogue and not panel.components.get_visible() and not panel.data
+    print("PASS explicit Gallery catalogue, refresh, expiry and cancelled result on a fixture")
     if "--installed" in sys.argv:
         with fixture(expected=["LocateWindow win-2"]):
             panel.picker.set_selected(0)
