@@ -1,8 +1,9 @@
 """Sky Insight's native GTK4 shell."""
 import argparse
 import os
-from pathlib import Path
 import sys
+from functools import cached_property
+from pathlib import Path
 
 # Session commands also work on a minimal desktop without a display server.
 if __name__ == "__main__" and sys.argv[1:] == ["--login"]:
@@ -19,11 +20,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango
-
 from controls import ProcessControls
 from feed import Feed, boot_ms, fresh
-from model import ProcessTable, SORTS, cpu_caption, percent, size, stamp
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+from model import SORTS, ProcessTable, cpu_caption, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
 
 HERE = Path(__file__).resolve().parent
@@ -84,6 +84,9 @@ class Monitor(Gtk.Application):
         self.window.present()
         if self.emergency:
             self.search.grab_focus()
+        else:
+            from threading import Thread
+            Thread(target=self.check_saved_screens, name="sky-screens-check", daemon=True).start()
         self.watch_source = GLib.timeout_add(500, self.watch_feed)
         try:
             self.feed = Feed(self.receive, emergency=self.emergency)
@@ -240,24 +243,55 @@ class Monitor(Gtk.Application):
         self.content.append(self.footer)
         self.selection_controls()
 
-    def build_navigation(self):
-        from dashboard import Dashboard
-        from device_view import DeviceView
-        from history import METRICS, Timeline
-        from management import Management
-        from overview import Overview
-        from partner_view import DesktopLinks
-        from record_view import RecordView
+    @cached_property
+    def history_page(self):
         from timeline_view import TimelineView
+        return TimelineView(self)
+
+    @cached_property
+    def devices(self):
+        from device_view import DeviceView
+        return DeviceView(self)
+
+    @cached_property
+    def management(self):
+        from management import Management
+        return Management(self)
+
+    @cached_property
+    def dashboard(self):
+        from dashboard import Dashboard
+        return Dashboard(self)
+
+    @cached_property
+    def links(self):
+        from partner_view import DesktopLinks
+        return DesktopLinks(self)
+
+    def check_saved_screens(self):
+        from layouts import LayoutError, LayoutFile
+        try:
+            data = LayoutFile().load()
+        except (OSError, LayoutError):
+            # Opening the editor will show the error and preserve the file.
+            return
+        if data["restore"] and data["windows"]:
+            GLib.idle_add(self.restore_screens)
+
+    def restore_screens(self):
+        if self.window and not self.transferring:
+            # The editor revalidates the file before restoring any windows.
+            self.ensure_page("dashboard")
+        return GLib.SOURCE_REMOVE
+
+    def build_navigation(self):
+        from history import METRICS, Timeline
+        from overview import Overview
+        from record_view import RecordView
         self.history_metrics = METRICS
         self.timeline = self.restored.line if self.restored else Timeline()
         self.overview = Overview(self)
-        self.history_page = TimelineView(self)
         self.record = RecordView(self)
-        self.devices = DeviceView(self)
-        self.management = Management(self)
-        self.dashboard = Dashboard(self)
-        self.links = DesktopLinks(self)
         self.stack = Gtk.Stack(vexpand=True, hexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.nav = box(True, 5, "sidebar")
         self.nav_buttons = {}
@@ -268,12 +302,12 @@ class Monitor(Gtk.Application):
         self.window.set_child(self.shell)
         self.add_page("overview", "系统总览", "view-grid-symbolic", self.overview.widget)
         self.add_page("tasks", "应用与进程", "view-list-symbolic", self.content)
-        self.add_page("history", "历史回溯", "document-open-recent-symbolic", self.history_page.widget)
-        self.add_page("devices", "硬件与网络", "computer-symbolic", self.devices.widget)
-        self.add_page("management", "服务与启动", "system-run-symbolic", self.management.widget)
+        self.add_page("history", "历史回溯", "document-open-recent-symbolic")
+        self.add_page("devices", "硬件与网络", "computer-symbolic")
+        self.add_page("management", "服务与启动", "system-run-symbolic")
         self.add_page("record", "采样与记录", "document-save-symbolic", self.record.widget)
-        self.add_page("dashboard", "监控屏", "video-display-symbolic", self.dashboard.widget)
-        self.add_page("links", "Sky 联动", "network-workgroup-symbolic", self.links.widget)
+        self.add_page("dashboard", "监控屏", "video-display-symbolic")
+        self.add_page("links", "Sky 联动", "network-workgroup-symbolic")
         self.nav.append(box(vexpand=True))
         self.nav_time = label("本地采样", "caption", align=.5)
         self.nav.append(self.nav_time)
@@ -308,10 +342,19 @@ class Monitor(Gtk.Application):
         for metric in (self.cpu, self.memory):
             metric.note.set_visible(width >= 640)
         self.overview.bottom.set_orientation(Gtk.Orientation.VERTICAL if width < 650 else Gtk.Orientation.HORIZONTAL)
-        self.history_page.resize(width)
+        if "history_page" in vars(self):
+            self.history_page.resize(width)
 
-    def add_page(self, name, text, icon, page):
-        self.stack.add_named(page, name)
+    def ensure_page(self, name):
+        if self.stack.get_child_by_name(name) is None:
+            # Navigation has already checked the name against the sidebar.
+            panel = self.history_page if name == "history" else getattr(self, name)
+            self.stack.add_named(panel.widget, name)
+            self.resize_navigation()
+
+    def add_page(self, name, text, icon, page=None):
+        if page is not None:
+            self.stack.add_named(page, name)
         item = Gtk.ToggleButton(tooltip_text=text)
         if self.nav_buttons:
             item.set_group(next(iter(self.nav_buttons.values())))
@@ -334,6 +377,7 @@ class Monitor(Gtk.Application):
             return
         if self.current_page == "links" and name != "links":
             self.links.close()
+        self.ensure_page(name)
         self.current_page = name
         self.stack.set_visible_child_name(name)
         if name == "tasks":
@@ -388,6 +432,7 @@ class Monitor(Gtk.Application):
 
     def begin_transfer(self):
         from threading import Thread
+
         from memory_session import MemorySession, SessionError
 
         if self.transferring:
@@ -430,10 +475,9 @@ class Monitor(Gtk.Application):
             self.begin_transfer()
             return True
         if not self.emergency:
-            self.links.close()
-            self.management.close()
-            self.record.close()
-            self.dashboard.close()
+            for name in ("links", "management", "record", "dashboard"):
+                if panel := vars(self).get(name):
+                    panel.close()
         self.controls.close()
         for opened in (self.inspector, self.owners, self.report_window):
             if opened:
@@ -495,7 +539,8 @@ class Monitor(Gtk.Application):
             self.timeline.next_gap = "采样中断，重新建立基线"
             self.record.background.sampling.invalidate()
             self.record.refresh()
-            self.dashboard.refresh(force=True)
+            if "dashboard" in vars(self):
+                self.dashboard.refresh(force=True)
 
     def reopen_feed(self, reaped=True):
         self.restarting = False
@@ -540,7 +585,8 @@ class Monitor(Gtk.Application):
             self.record.background.progress()
             self.record.background.sampling.update(frame, self.timeline, self.feed, self.record.recorder)
             self.record.receive(point)
-            self.dashboard.refresh(force=recovering)
+            if "dashboard" in vars(self):
+                self.dashboard.refresh(force=recovering)
         pending, self.first_search = self.first_search, None
         painted = self.table.accept(frame)
         if self.current_page == "links":

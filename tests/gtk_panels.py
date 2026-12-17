@@ -72,6 +72,8 @@ def drag(board):
 
 
 def steps():
+    if "--restored" in sys.argv:
+        yield from wait(lambda: len(app.get_windows()) >= 2, "automatic restore did not open a window")
     yield from wait(lambda: app.window and app.table.frame and not app.dashboard.busy, "startup")
     page = app.dashboard
     if "--restored" in sys.argv:
