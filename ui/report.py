@@ -129,12 +129,32 @@ class Report:
             row["coverage"] = "仅已记录成员" if row["members"] else "未保留或已退出"
         return row
 
+    def clock_note(self):
+        if "cpu" in self.metrics and (skipped := sum(bool(p.cpu_warning) for p in self.points)):
+            return f"整机 CPU 计时异常 {skipped} 次，已从峰值中排除。进程计时单独计算。"
+        return ""
+
+    def member_summary(self):
+        if not self.include_members:
+            return
+        yield f"已记录成员 {len(self.aliases)} 个，覆盖 {self.member_samples} 个采样点"
+        yield f"仅含各榜单前 {TOP} 项、固定关注项与已识别的 Gallery 样本。每项列出最高读数及对应进程，RSS 不相加。"
+        names = {"cpu": "进程 CPU", "rss": "常驻内存 RSS", "read": "存储读取", "write": "存储写入"}
+        for field, unit in self.member_fields.items():
+            peak = self.member_peaks.get(field)
+            value = (
+                f"{peak['alias']}    {measure(peak['value'], unit)}    {utc(peak['wall_ms'])}"
+                if peak
+                else "缺测"
+            )
+            yield f"{names[field]}    {value}"
+
     def summary(self):
         yield "天空洞察 · 监控摘要"
         yield f"时间范围（UTC）  {utc(self.points[0].wall_ms)} 至 {utc(self.points[-1].wall_ms)}"
         yield f"共 {len(self.points)} 个采样点，间断 {self.gaps} 处。缺测不作为零值参与计算。"
-        if "cpu" in self.metrics and (skipped := sum(bool(p.cpu_warning) for p in self.points)):
-            yield f"整机 CPU 计时异常 {skipped} 次，已从峰值中排除。进程计时单独计算。"
+        if note := self.clock_note():
+            yield note
         yield "系统峰值"
         for field in self.metrics:
             title, unit = METRICS[field]
@@ -145,20 +165,7 @@ class Report:
                 else f"未获得有效读数（{unit}）"
             )
             yield f"{title}    {value}    缺测 {self.missing[field]} 次"
-        if self.include_members:
-            yield f"已记录成员 {len(self.aliases)} 个，覆盖 {self.member_samples} 个采样点"
-            yield f"仅含各榜单前 {TOP} 项、固定关注项与已识别的 Gallery 样本。各成员单列峰值，RSS 不相加。"
-            for field, unit in self.member_fields.items():
-                peak = self.member_peaks.get(field)
-                value = (
-                    f"{peak['alias']}    {measure(peak['value'], unit)}    {utc(peak['wall_ms'])}"
-                    if peak
-                    else "缺测"
-                )
-                name = {"cpu": "进程 CPU", "rss": "常驻内存 RSS", "read": "存储读取", "write": "存储写入"}[
-                    field
-                ]
-                yield f"{name}    {value}"
+        yield from self.member_summary()
         timing = "硬件沿用最近一次读数，缺少探测时间时标记所在采样点。" if SENSOR_METRICS.intersection(self.metrics) else ""
         yield "整机 CPU 不含空闲和 I/O 等待，进程按单核 100% 计算。结果已脱敏。" + timing
 

@@ -1,6 +1,7 @@
 """The shareable image is the exact redacted preview, without desktop pixels."""
 
 import io
+from math import tau
 
 import cairo
 import gi
@@ -19,15 +20,16 @@ PALETTE = (BLUE, (0.035, 0.52, 0.43), (0.55, 0.34, 0.75), (0.77, 0.39, 0.12))
 
 def render(doc):
     rows = len(doc.metrics)
-    member_lines = list(doc.summary())[4 + rows : -1] if doc.include_members else []
-    width, height = 1200, 258 + rows * 104 + len(member_lines) * 34
+    note = doc.clock_note()
+    member_lines = list(doc.member_summary())
+    width, height = 1200, 258 + rows * 104 + len(member_lines) * 34 + (56 if note else 0)
     surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
     ctx = cairo.Context(surface)
     ctx.set_source_rgb(0.951, 0.964, 0.985)
     ctx.paint()
     layout = PangoCairo.create_layout(ctx)
 
-    def text(x, y, value, px=18, ink=INK, bold=False):
+    def text(x, y, value, px=18, ink=INK, bold=False, *, right=1166):
         font = Pango.FontDescription()
         font.set_family("sans-serif")
         font.set_absolute_size(px * Pango.SCALE)
@@ -35,6 +37,11 @@ def render(doc):
             font.set_weight(Pango.Weight.BOLD)
         layout.set_font_description(font)
         layout.set_text(value, -1)
+        # Keep complete numbers and timestamps even with wider fallback fonts.
+        while layout.get_pixel_size().width > right - x and px > 8:
+            px -= 1
+            font.set_absolute_size(px * Pango.SCALE)
+            layout.set_font_description(font)
         ctx.set_source_rgb(*ink)
         ctx.move_to(x, y)
         PangoCairo.show_layout(ctx, layout)
@@ -58,12 +65,12 @@ def render(doc):
         color = PALETTE[index % len(PALETTE)]
         rect(34, y, 1132, 94, (1, 1, 1))
         rect(34, y, 5, 94, color)
-        text(55, y + 19, name, 21, INK, True)
+        text(55, y + 19, name, 21, INK, True, right=274)
         text(55, y + 52, unit, 16, MUTED)
         text(1053, y + 29, str(doc.missing[key]), 23, INK, True)
         if peak:
-            text(748, y + 12, measure(peak["value"], unit), 22, color, True)
-            text(748, y + 50, utc(peak["wall_ms"]), 16, MUTED)
+            text(748, y + 12, measure(peak["value"], unit), 22, color, True, right=1028)
+            text(748, y + 50, utc(peak["wall_ms"]), 16, MUTED, right=1028)
             limit = 100 if unit == "%" else max(peak["value"], 1)
             floor = min(0, min((getattr(p, key) or 0 for p in doc.points), default=0))
             ctx.set_source_rgb(*color)
@@ -77,11 +84,14 @@ def render(doc):
                     active = False
                 if value is None:
                     continue
-                x = 286 + 405 * i / max(1, len(doc.points) - 1)
+                x = 286 + 405 * i / (len(doc.points) - 1) if len(doc.points) > 1 else 488.5
                 z = y + 75 - min(1, max(0, (value - floor) / (limit - floor))) * 56
                 if not active:
+                    following = doc.points[i + 1] if i + 1 < len(doc.points) else None
+                    if following is None or following.gap or getattr(following, key) is None:
+                        ctx.new_sub_path()
+                        ctx.arc(x, z, 2.5, 0, tau)
                     ctx.move_to(x, z)
-                    ctx.line_to(x, z)
                     active = True
                 else:
                     ctx.line_to(x, z)
@@ -90,8 +100,12 @@ def render(doc):
             text(289, y + 30, "无有效读数", 19, MUTED)
             text(750, y + 30, "—", 19, MUTED)
         y += 104
-    for line in member_lines:
-        text(49, y + 3, line, 18, INK)
+    if note:
+        rect(34, y, 1132, 44, (1, 0.958, 0.866))
+        text(49, y + 9, note, 18, (0.50, 0.25, 0.02), True)
+        y += 56
+    for index, line in enumerate(member_lines):
+        text(49, y + 3, line, 18, INK, index == 0)
         y += 34
     text(47, y + 22, "缺测不作零值处理  ·  各行按自身量程绘制  ·  进程 CPU 按单核 100% 计算", 17, MUTED)
     stream = io.BytesIO()
