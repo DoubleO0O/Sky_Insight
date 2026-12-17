@@ -182,9 +182,9 @@ class Monitor(Gtk.Application):
             self.build_navigation()
         title = box(spacing=12)
         title.append(label("应急进程表" if self.emergency else "应用与进程", "title", hexpand=True))
-        self.hold = button("暂停排序", self.hold_changed, f"固定各行位置，继续刷新数值。额外保留最近 {RETIRED_LIMIT} 个已退出进程，选中和固定项另行保留。  Ctrl+L", toggle=True)
+        self.hold_sort = button("暂停排序", self.hold_changed, f"固定各行位置，继续刷新数值。额外保留最近 {RETIRED_LIMIT} 个已退出进程，选中和固定项另行保留。  Ctrl+L", toggle=True)
         self.freeze = button("暂停刷新", self.freeze_changed, "冻结当前显示，继续采样  Ctrl+P", toggle=True)
-        title.append(self.hold)
+        title.append(self.hold_sort)
         title.append(self.freeze)
         title.append(button("手动刷新", self.refresh, "前进一步  F5", icon="view-refresh-symbolic"))
         self.content.append(title)
@@ -426,7 +426,7 @@ class Monitor(Gtk.Application):
             "<Control>7": lambda: self.open_page("dashboard"),
             "<Control>8": lambda: self.open_page("links"),
             "<Control>i": self.inspect_selected,
-            "<Control>l": lambda: self.hold.set_active(not self.hold.get_active()),
+            "<Control>l": lambda: self.hold_sort.set_active(not self.hold_sort.get_active()),
             "<Control>p": lambda: self.freeze.set_active(not self.freeze.get_active()),
             "<Control>k": lambda: self.toggle_lock(None),
             "<Control>d": lambda: self.toggle_pin(None),

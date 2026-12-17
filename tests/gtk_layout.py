@@ -43,7 +43,7 @@ def steps():
             shot = ImageGrab.grab(xdisplay=os.environ["DISPLAY"])
             shot.crop((0, 0, actual, app.window.get_height())).save(Path(dest) / f"table-{width}.png")
         assert minimum <= width, (width, minimum)
-        for widget in (app.search, app.hold, app.lock, app.controls.menu, app.grid.widget):
+        for widget in (app.search, app.hold_sort, app.lock, app.controls.menu, app.grid.widget):
             ok, bounds = widget.compute_bounds(app.window)
             assert ok and widget.get_mapped()
             assert bounds.get_x() >= 0 and bounds.get_x() + bounds.get_width() <= actual, widget
@@ -61,7 +61,7 @@ def advance():
         GLib.timeout_add(next(it), advance)
     except StopIteration:
         pass
-    except Exception:
+    except Exception:  # noqa: BLE001 - re-raise GTK callback failures after the main loop.
         errors.append(traceback.format_exc())
         if app.window:
             app.window.close()

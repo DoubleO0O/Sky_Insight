@@ -46,7 +46,7 @@ def steps():
     if "--edit" in sys.argv:
         app.search.set_text(f"pid:{app.feed.child.pid}")
     if "--away" in sys.argv:
-        app.hold.grab_focus()
+        app.hold_sort.grab_focus()
     yield 120
     app.waiting = False
     app.receive(app.incoming)
