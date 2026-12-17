@@ -15,6 +15,12 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/test_gallery_catalogue.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、组件选择与安装状态、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 显示设置与退出
+
+`tests/test_preferences.py` 检查字段、未知版本、链接和并发修改保护。在专用桌面运行 `tests/gtk_preferences.py`，按不同场景启动独立进程，临时配置目录随测试创建。X11 需将 `SKY_INSIGHT_TEST_DISPLAY` 设为专用显示，已安装包模式使用 `--installed`、无头 Wayland 和 `SKY_TEST_SESSION=isolated`。截图仅可在隔离会话中生成。
+
+核对重启后的列顺序、宽度、单位及主题。应急窗口不加载显示设置。另测读取晚于用户调整、写入中继续调整、慢写入时关窗与取消、写入失败、配置冲突、无效文件及恢复默认值。将 GTK 严重错误视为失败。检查写入的 JSON 不包含搜索词或任何后台授权。
+
 ### 列表选中项的可读性
 
 在专用的 1 倍缩放测试桌面中，安装 Pillow，用 `tests/gtk_selection.py` 检查浅色、深色下的选中行。分别在列表内和把键盘焦点移到刷新按钮后取样，要求文字与实际行底色的对比度至少为 4.5 比 1。选中行的侧边标记和键盘焦点框应能区分。X11 需要 xdotool、独立显示与空的证据目录，已安装包模式使用无头 Wayland、grim 和专用工作目录。脚本会保存桌面截图，请仅在隔离测试会话运行。

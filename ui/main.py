@@ -88,6 +88,11 @@ class Monitor(Gtk.Application):
         self.theme()
         self.header()
         self.layout()
+        if not self.emergency:
+            from preferences import DisplaySettings
+            from writes import PendingWrites
+            self.writes = PendingWrites(self)
+            self.display_settings = DisplaySettings(self, self.option_choices)
         self.shortcuts()
         self.window.connect("map", self.watch_size)
         self.window.present()
@@ -95,7 +100,7 @@ class Monitor(Gtk.Application):
             self.search.grab_focus()
         else:
             from threading import Thread
-            Thread(target=self.check_saved_screens, name="sky-screens-check", daemon=True).start()
+            Thread(target=self.read_settings, name="sky-settings", daemon=True).start()
         self.watch_source = GLib.timeout_add(500, self.watch_feed)
         try:
             self.feed = Feed(self.receive, emergency=self.emergency)
@@ -140,30 +145,41 @@ class Monitor(Gtk.Application):
             self.record_indicator = button("长期记录", lambda _: self.open_page("record"))
             self.record_indicator.set_visible(False)
             head.pack_start(self.record_indicator)
-        head.pack_end(button("切换深浅色", self.theme, icon="weather-clear-night-symbolic"))
-        head.pack_end(self.options())
+        icon = "weather-clear-symbolic" if self.dark else "weather-clear-night-symbolic"
+        self.theme_button = button("切换深浅色", self.theme, icon=icon)
+        head.pack_end(self.theme_button)
+        self.options_button = self.options()
+        head.pack_end(self.options_button)
         self.window.set_titlebar(head)
 
     def options(self):
         menu = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="显示设置")
         pop = Gtk.Popover()
-        choices = box(True, css="options")
+        choices = self.option_choices = box(True, css="options")
+        self.format_checks = {}
+        self.column_checks = {}
         choices.append(label("数据口径", "muted"))
         for text, prop, enabled in [("CPU 按整机归一化", "normalized", False),
                                     ("内存使用二进制单位", "binary", True),
                                     ("网络速率使用 bit/s", "bits", False)]:
             check = Gtk.CheckButton(label=text, active=enabled)
             check.connect("toggled", self.set_format, prop)
+            self.format_checks[prop] = check
             choices.append(check)
         choices.append(Gtk.Separator())
         choices.append(label("进程表显示列", "muted"))
+        columns = Gtk.Grid(column_spacing=12, row_spacing=5, column_homogeneous=True)
+        choices.append(columns)
         for i, (name, _, _) in enumerate(Grid.COLUMNS):
             if i == 0:
                 continue
             check = Gtk.CheckButton(label=name, active=i < 7)
             check.connect("toggled", self.toggle_column, i)
-            choices.append(check)
-        pop.set_child(choices)
+            self.column_checks[i] = check
+            columns.attach(check, (i - 1) % 2, (i - 1) // 2, 1, 1)
+        scroll = Gtk.ScrolledWindow(child=choices, propagate_natural_height=True, max_content_height=440)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        pop.set_child(scroll)
         menu.set_popover(pop)
         return menu
 
@@ -279,8 +295,9 @@ class Monitor(Gtk.Application):
         from partner_view import DesktopLinks
         return DesktopLinks(self)
 
-    def check_saved_screens(self):
+    def read_settings(self):
         from layouts import LayoutError, LayoutFile
+        self.display_settings.load()
         try:
             data = LayoutFile().load()
         except (OSError, LayoutError):
@@ -482,6 +499,8 @@ class Monitor(Gtk.Application):
             self.window.close()
 
     def on_close(self, *args):
+        if not self.emergency and self.writes.defer_close():
+            return True
         if self.keep and self.feed and self.feed.child.poll() is None:
             self.begin_transfer()
             return True
