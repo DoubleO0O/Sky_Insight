@@ -6,11 +6,32 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import hardware
-from devices import processor
+from devices import processor, storage
 from model import cpu_caption
 
 
 class HardwareTests(unittest.TestCase):
+    def test_partition_identity_gaps_do_not_look_like_idle_devices(self):
+        disk = {"name": "vda1", "major": 253, "minor": 1, "layer": "partition", "capacity": 4_194_304}
+        system = {"disks": {"vda1": disk}}
+        for state, message in (
+            ("unknown_identity", "无法核实"),
+            ("baseline", "下一次采样"),
+            ("changed", "已变化"),
+            ("counter_reset", "计数回退"),
+        ):
+            disk["rate_status"] = state
+            title, rows = next(storage(system, {}, True))
+            self.assertEqual(title, "分区")
+            self.assertIn("MiB", rows[0][0])
+            self.assertEqual(rows[0][1], "读 —    写 —")
+            self.assertIn(message, rows[0][2])
+        disk.update(rate_status="ok", read_bps=0, write_bps=0, iops=0, busy=0)
+        row = next(storage(system, {}, False))[1][0]
+        self.assertIn("MB", row[0])
+        self.assertIn("0.0 IOPS", row[2])
+        self.assertIn("平均 —", row[2])
+
     def test_cpu_timing_message_distinguishes_baseline_skew_and_idle(self):
         frame = {"cores": {"cpu0": None}, "cpu": None}
         self.assertIn("基线", cpu_caption(frame))

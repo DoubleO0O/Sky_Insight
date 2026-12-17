@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -75,6 +76,17 @@ impl TaskIo {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Partition {
+    node: u64,
+    index: u64,
+    start_sector: u64,
+}
+
+fn block_value(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Disk {
     pub name: String,
@@ -82,6 +94,10 @@ pub struct Disk {
     pub minor: u32,
     pub sequence: Option<u64>,
     pub layer: &'static str,
+    pub capacity: Option<u64>,
+    pub rate_status: &'static str,
+    #[serde(skip)]
+    partition: Option<Partition>,
     pub read_bytes: u64,
     pub write_bytes: u64,
     pub reads: u64,
@@ -112,6 +128,9 @@ impl Disk {
             minor,
             layer: "unknown",
             sequence: None,
+            capacity: None,
+            rate_status: "unknown_identity",
+            partition: None,
             // diskstats always reports 512-byte sectors, including on 4K media.
             read_bytes: values[2].checked_mul(512)?,
             write_bytes: values[6].checked_mul(512)?,
@@ -127,34 +146,66 @@ impl Disk {
             busy: None,
         })
     }
-    fn classify(&mut self) {
-        let path = format!("/sys/dev/block/{}:{}", self.major, self.minor);
-        let path = Path::new(&path);
-        if !path.is_dir() {
+    fn classify(&mut self, path: &Path) {
+        let Ok(node) = path.metadata() else {
             return;
-        }
-        self.sequence = fs::read_to_string(path.join("diskseq"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok());
-        self.layer = if path.join("partition").exists() {
-            "partition"
-        } else if path.join("dm").is_dir() || path.join("md").is_dir() {
-            "mapped"
-        } else if path.join("device").exists() {
-            "device"
-        } else {
-            "virtual"
         };
+        self.capacity = block_value(&path.join("size")).and_then(|n| n.checked_mul(512));
+        let Ok(is_partition) = path.join("partition").try_exists() else {
+            return;
+        };
+        if is_partition {
+            self.layer = "partition";
+            // diskseq belongs to the drive. Resolve .. through the sysfs symlink,
+            // and distinguish a re-created partition on the same drive.
+            self.sequence = block_value(&path.join("../diskseq"));
+            if let (Some(index), Some(start_sector)) = (
+                block_value(&path.join("partition")),
+                block_value(&path.join("start")),
+            ) {
+                self.partition = Some(Partition {
+                    node: node.ino(),
+                    index,
+                    start_sector,
+                });
+            }
+        } else {
+            self.sequence = block_value(&path.join("diskseq"));
+            self.layer = if path.join("dm").is_dir() || path.join("md").is_dir() {
+                "mapped"
+            } else if path.join("device").exists() {
+                "device"
+            } else {
+                "virtual"
+            };
+        }
+        if self.identified() {
+            self.rate_status = "baseline";
+        }
+    }
+    fn identified(&self) -> bool {
+        self.layer != "unknown"
+            && self.sequence.is_some_and(|n| n != 0)
+            && (self.layer != "partition" || (self.partition.is_some() && self.capacity.is_some()))
     }
     fn derive(&mut self, old: &Self, seconds: f64) {
-        if (self.major, self.minor, self.sequence) != (old.major, old.minor, old.sequence)
-            || self.name != old.name
-        {
+        if !self.identified() {
             return;
         }
-        self.read_bps = rate(self.read_bytes, old.read_bytes, seconds);
-        self.write_bps = rate(self.write_bytes, old.write_bytes, seconds);
-        self.busy = rate(self.busy_ms, old.busy_ms, seconds).map(|v| v / 10.0);
+        if !old.identified() || !seconds.is_finite() || seconds <= 0.0 {
+            self.rate_status = "baseline";
+            return;
+        }
+        if (self.major, self.minor, self.sequence) != (old.major, old.minor, old.sequence)
+            || self.name != old.name
+            || self.layer != old.layer
+            || self.partition != old.partition
+            || self.capacity != old.capacity
+        {
+            self.rate_status = "changed";
+            return;
+        }
+        self.rate_status = "counter_reset";
         let Some(ops) = self
             .reads
             .checked_sub(old.reads)
@@ -162,13 +213,26 @@ impl Disk {
         else {
             return;
         };
+        let Some(ms) = self
+            .read_ms
+            .checked_sub(old.read_ms)
+            .and_then(|n| n.checked_add(self.write_ms.checked_sub(old.write_ms)?))
+        else {
+            return;
+        };
+        if self.read_bytes < old.read_bytes
+            || self.write_bytes < old.write_bytes
+            || self.busy_ms < old.busy_ms
+        {
+            return;
+        }
+        self.rate_status = "ok";
+        self.read_bps = rate(self.read_bytes, old.read_bytes, seconds);
+        self.write_bps = rate(self.write_bytes, old.write_bytes, seconds);
+        self.busy = rate(self.busy_ms, old.busy_ms, seconds).map(|v| v / 10.0);
         self.iops = rate(ops, 0, seconds);
-        if ops > 0 && seconds > 0.0 {
-            self.latency_ms = self
-                .read_ms
-                .checked_sub(old.read_ms)
-                .and_then(|n| n.checked_add(self.write_ms.checked_sub(old.write_ms)?))
-                .map(|ms| ms as f64 / ops as f64);
+        if ops > 0 {
+            self.latency_ms = Some(ms as f64 / ops as f64);
         }
     }
 }
@@ -279,7 +343,8 @@ impl System {
                 if disk.name.starts_with("ram") || disk.name.starts_with("loop") {
                     continue;
                 }
-                disk.classify();
+                let path = format!("/sys/dev/block/{}:{}", disk.major, disk.minor);
+                disk.classify(Path::new(&path));
                 if let Some(prev) = last.disks.get(&disk.name) {
                     disk.derive(prev, seconds);
                 }
@@ -339,8 +404,12 @@ mod tests {
 
     #[test]
     fn disk_delta_uses_512_byte_sectors_and_read_write_completions() {
-        let old = Disk::parse("8 0 sda 10 3 13 5 50 7 9 30 0 100 130").unwrap();
+        let mut old = Disk::parse("8 0 sda 10 3 13 5 50 7 9 30 0 100 130").unwrap();
         let mut new = Disk::parse("8 0 sda 13 3 21 14 52 7 109 36 0 1100 2500").unwrap();
+        old.sequence = Some(7);
+        new.sequence = Some(7);
+        old.layer = "device";
+        new.layer = "device";
         new.derive(&old, 2.0);
         assert_eq!((new.read_bps, new.write_bps), (Some(2048.0), Some(25600.0)));
         assert_eq!(
@@ -351,18 +420,128 @@ mod tests {
 
     #[test]
     fn idle_disk_has_zero_iops_but_no_latency_sample() {
-        let mut x = Disk::parse("8 1 sda1 10 0 200 1 0 0 0 0 0 0").unwrap();
+        let mut x = Disk::parse("8 0 sda 10 0 200 1 0 0 0 0 0 0").unwrap();
+        x.sequence = Some(8);
+        x.layer = "device";
         x.derive(&x.clone(), 1.0);
         assert_eq!((x.iops, x.latency_ms), (Some(0.0), None));
     }
 
     #[test]
     fn reuse_of_device_number_does_not_inherit_a_rate() {
-        let old = Disk::parse("8 0 sda 1 0 2 0 0 0 0 0 0 0").unwrap();
+        let mut old = Disk::parse("8 0 sda 1 0 2 0 0 0 0 0 0 0").unwrap();
+        old.sequence = Some(3);
+        old.layer = "device";
         let mut new = old.clone();
         new.sequence = Some(4);
         new.derive(&old, 1.0);
         assert!(new.read_bps.is_none());
+        assert_eq!(new.rate_status, "changed");
+    }
+
+    #[test]
+    fn two_unknown_disk_identities_do_not_form_a_baseline() {
+        let mut old = Disk::parse("8 0 sda 1 0 2 0 0 0 0 0 0 0").unwrap();
+        let mut new = Disk::parse("8 0 sda 3 0 90 8 1 0 4 1 0 8").unwrap();
+        old.layer = "device";
+        new.layer = "device";
+        new.derive(&old, 1.0);
+        assert_eq!(
+            (
+                new.read_bps,
+                new.write_bps,
+                new.iops,
+                new.latency_ms,
+                new.busy
+            ),
+            (None, None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn device_and_partition_with_same_number_and_sequence_cannot_share_rates() {
+        let mut disk = Disk::parse("8 0 disk 1 0 2 0 0 0 0 0 0 0").unwrap();
+        disk.layer = "device";
+        disk.sequence = Some(3);
+        let mut partition = disk.clone();
+        partition.layer = "partition";
+        partition.partition = Some(Partition {
+            node: 1,
+            index: 1,
+            start_sector: 2048,
+        });
+        partition.capacity = Some(4096);
+        disk.capacity = partition.capacity;
+        partition.derive(&disk, 1.0);
+        assert!(partition.iops.is_none());
+        assert_eq!(partition.rate_status, "changed");
+    }
+
+    #[test]
+    fn partition_rates_require_the_same_drive_node_and_extent() {
+        let root = std::env::temp_dir().join(format!("insight-part-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let part = root.join("vda1");
+        fs::create_dir(&part).unwrap();
+        for (file, value) in [("partition", "1"), ("start", "2048"), ("size", "8192")] {
+            fs::write(part.join(file), value).unwrap();
+        }
+        let sample = || {
+            let mut disk = Disk::parse("253 1 vda1 2 0 3 9 12 0 50 7 0 6").unwrap();
+            disk.classify(&part);
+            disk
+        };
+        let unknown = sample();
+        assert_eq!(unknown.rate_status, "unknown_identity");
+        fs::write(root.join("diskseq"), "42\n").unwrap();
+        let first = sample();
+        assert_eq!(first.sequence, Some(42));
+        assert_eq!(first.capacity, Some(4_194_304));
+        let mut next = sample();
+        next.derive(&first, 1.0);
+        assert_eq!((next.rate_status, next.iops), ("ok", Some(0.0)));
+        for (field, value) in [("start", "4096"), ("size", "1024"), ("partition", "2")] {
+            let path = part.join(field);
+            let old = fs::read(&path).unwrap();
+            fs::write(&path, value).unwrap();
+            let mut moved = sample();
+            moved.derive(&first, 1.0);
+            assert_eq!(moved.rate_status, "changed", "{field}");
+            fs::write(path, old).unwrap();
+        }
+        let mut recreated = sample();
+        recreated.partition.as_mut().unwrap().node ^= 1;
+        recreated.derive(&first, 1.0);
+        assert!(recreated.iops.is_none());
+        fs::write(root.join("diskseq"), "43").unwrap();
+        let mut replacement = sample();
+        replacement.derive(&first, 1.0);
+        assert_eq!(replacement.rate_status, "changed");
+        fs::write(part.join("start"), "?").unwrap();
+        assert_eq!(sample().rate_status, "unknown_identity");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mixed_counter_rollback_invalidates_the_disk_window_then_recovers() {
+        let mut old = Disk::parse("8 0 sda 5 0 8 3 1 0 4 1 0 8").unwrap();
+        old.sequence = Some(7);
+        old.layer = "device";
+        let mut reset = old.clone();
+        reset.reads = 2;
+        reset.write_bytes += 2048;
+        let mut recovered = reset.clone();
+        reset.derive(&old, 1.0);
+        assert_eq!(
+            (reset.rate_status, reset.write_bps),
+            ("counter_reset", None)
+        );
+        recovered.write_bytes += 4096;
+        recovered.derive(&reset, 2.0);
+        assert_eq!(
+            (recovered.rate_status, recovered.write_bps),
+            ("ok", Some(2048.0))
+        );
     }
 
     #[test]

@@ -3,6 +3,12 @@
 from model import cpu_caption, cpu_warning, percent, size, stamp
 
 LAYERS = {"device": "整盘", "partition": "分区", "mapped": "映射", "virtual": "虚拟", "unknown": "未知"}
+DISK_GAPS = {
+    "unknown_identity": "无法核实设备身份，暂停计算速率",
+    "baseline": "等待同一设备的下一次采样",
+    "changed": "设备或分区已变化，正在重新采样",
+    "counter_reset": "计数回退，跳过本次区间",
+}
 POWER_STATES = {"Charging": "充电", "Discharging": "放电", "Not charging": "未充电", "Full": "已充满"}
 
 
@@ -121,7 +127,9 @@ def graphics(hw, binary, processes):
             for field, label in (("memory", "驻留"), ("allocated", "申请"), ("shared", "共享")):
                 for region, amount in client.get(field, {}).items():
                     ram.append(f"{region} {label} {size(amount, binary)}")
-            clients.append((owner, "   ".join(engines) or "引擎计数不可用", "   ".join(ram) or "无显存统计"))
+            clients.append(
+                (owner, "   ".join(engines) or "引擎计数不可用", "   ".join(ram) or "无显存统计")
+            )
         if clients:
             yield "DRM 客户端  ·  单引擎 100%，共享对象只列一次", clients
     if hw.get("truncated"):
@@ -141,9 +149,11 @@ def storage(system, hw, binary):
             iops = quantity(item.get("iops"), "IOPS")
             latency = quantity(item.get("latency_ms"), "ms", 2)
             busy = percent(item.get("busy"))
-            rows.append(
-                (item["name"], f"读 {read}    写 {write}", f"{iops}    平均 {latency}    忙碌 {busy}")
-            )
+            title_text = item["name"]
+            if item.get("capacity") is not None:
+                title_text += f"  ·  {size(item['capacity'], binary)}"
+            note = DISK_GAPS.get(item.get("rate_status")) or f"{iops}    平均 {latency}    忙碌 {busy}"
+            rows.append((title_text, f"读 {read}    写 {write}", note))
         if rows:
             yield title, rows
     mounts = []
