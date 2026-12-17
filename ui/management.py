@@ -247,7 +247,9 @@ class Management:
             return
         scope = LABELS[self.picker.get_selected()]
         if self.scope == "desktop":
-            impact = "修改仅对当前用户的后续登录生效。还原将恢复原配置。"
+            impact = "修改仅对当前用户的后续登录生效。"
+            if action == "restore":
+                impact += (current["restore_note"] or "还原将恢复原配置") + "。"
         elif action in ("enable", "disable"):
             impact = "修改服务的启用链接，可能关联依赖。运行中的服务不会因此重启。"
         else:

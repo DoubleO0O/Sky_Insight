@@ -49,6 +49,92 @@ class AutostartTests(unittest.TestCase):
         self.entries.perform(disabled, "restore")
         self.assertEqual(self.file.read_bytes(), original)
 
+    def test_restoring_checks_the_launch_target_behind_the_override(self):
+        self.default.write_bytes(ENTRY)
+        disabled = self.entries.perform(self.entries.list()[0], "disable")
+        mask = self.file.read_bytes()
+        replacement = ENTRY.replace(b"notes --open %f", b"notes --sync")
+        self.default.write_bytes(replacement)
+        with self.assertRaises(Refused):
+            self.entries.perform(disabled, "restore")
+        self.assertEqual(self.file.read_bytes(), mask)
+        self.assertEqual(self.default.read_bytes(), replacement)
+        refreshed = self.entries.list()[0]
+        self.assertNotIn("--sync", repr(refreshed))
+        self.assertIn("系统", refreshed["reason"])
+        self.assertTrue(self.entries.perform(refreshed, "restore")["enabled"])
+        self.assertFalse(self.file.exists())
+
+    def test_restoring_rechecks_xdg_precedence_even_when_two_files_match(self):
+        lower = self.system.parent / "fallback"
+        lower.mkdir()
+        (lower / self.file.name).write_bytes(ENTRY)
+        entries = DesktopEntries([self.user, self.system, lower])
+        disabled = entries.perform(entries.list()[0], "disable")
+        self.default.write_bytes(ENTRY)
+        with self.assertRaises(Refused):
+            entries.perform(disabled, "restore")
+        self.assertTrue(self.file.exists())
+        self.assertFalse(entries.list()[0]["enabled"])
+
+    def test_missing_underlying_entry_cannot_be_replaced_after_preview(self):
+        self.default.write_bytes(ENTRY)
+        self.entries.perform(self.entries.list()[0], "disable")
+        self.default.unlink()
+        missing = self.entries.list()[0]
+        self.assertIn("不存在", missing["reason"])
+        self.default.write_bytes(ENTRY)
+        with self.assertRaises(Refused):
+            self.entries.perform(missing, "restore")
+        self.assertTrue(self.file.exists())
+
+    def test_equal_bytes_in_replaced_user_file_do_not_reuse_a_confirmation(self):
+        self.file.write_bytes(ENTRY)
+        before = self.entries.list()[0]
+        replacement = self.user / "replacement"
+        replacement.write_bytes(ENTRY)
+        os.replace(replacement, self.file)
+        with self.assertRaises(Refused):
+            self.entries.perform(before, "disable")
+        self.assertEqual(self.file.read_bytes(), ENTRY)
+
+    def test_replaced_override_cannot_be_unlinked_by_a_stale_confirmation(self):
+        self.default.write_bytes(ENTRY)
+        disabled = self.entries.perform(self.entries.list()[0], "disable")
+        mask = self.file.read_bytes()
+        replacement = self.user / "replacement"
+        replacement.write_bytes(mask)
+        os.replace(replacement, self.file)
+        with self.assertRaises(Refused):
+            self.entries.perform(disabled, "restore")
+        self.assertEqual(self.file.read_bytes(), mask)
+
+    def test_unknown_or_linked_fallback_keeps_the_personal_override(self):
+        self.default.write_bytes(ENTRY)
+        self.entries.perform(self.entries.list()[0], "disable")
+        mask = self.file.read_bytes()
+        self.default.write_bytes(b"not a desktop entry")
+        self.assertTrue(self.entries.list()[0]["protected"])
+        self.default.unlink()
+        target = self.system / "other"
+        target.write_bytes(ENTRY)
+        self.default.symlink_to(target)
+        item = self.entries.list()[0]
+        self.assertTrue(item["protected"])
+        with self.assertRaises(Refused):
+            self.entries.perform(item, "restore")
+        self.assertEqual(self.file.read_bytes(), mask)
+        self.assertEqual(target.read_bytes(), ENTRY)
+
+    def test_system_entry_can_itself_be_disabled_while_hidden(self):
+        self.default.write_bytes(ENTRY)
+        self.entries.perform(self.entries.list()[0], "disable")
+        self.default.write_bytes(ENTRY + b"Hidden=true\n")
+        hidden = self.entries.list()[0]
+        self.assertIn("设置为禁用", hidden["restore_note"])
+        self.assertFalse(self.entries.perform(hidden, "restore")["enabled"])
+        self.assertFalse(self.file.exists())
+
     def test_cannot_overwrite_a_user_edit_before_or_after_confirmation(self):
         self.file.write_bytes(ENTRY)
         (before,) = self.entries.list()

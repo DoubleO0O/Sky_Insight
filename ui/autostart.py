@@ -8,6 +8,7 @@ import stat
 import tempfile
 from configparser import ConfigParser
 from configparser import Error as ParseError
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
@@ -25,8 +26,29 @@ def digest(raw):
     return sha256(raw).hexdigest()
 
 
+@dataclass(frozen=True)
+class Entry:
+    path: Path
+    data: bytes
+    mode: int
+    revision: str
+
+
+def identity(meta):
+    return (
+        meta.st_dev,
+        meta.st_ino,
+        meta.st_mode,
+        meta.st_uid,
+        meta.st_nlink,
+        meta.st_size,
+        meta.st_mtime_ns,
+        meta.st_ctime_ns,
+    )
+
+
 def read_entry(path, local):
-    if path.is_symlink():
+    if path.parent.is_symlink() or path.is_symlink():
         raise Refused("符号链接只读")
     with os.fdopen(
         os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
@@ -39,7 +61,17 @@ def read_entry(path, local):
         data = stream.read(LIMIT + 1)
         if len(data) > LIMIT or b"\x00" in data:
             raise Refused("启动文件过大或含无效内容")
-        return data, stat.S_IMODE(meta.st_mode)
+        stamp = identity(meta)
+        if (
+            len(data) != meta.st_size
+            or identity(os.fstat(stream.fileno())) != stamp
+            or identity(path.lstat()) != stamp
+        ):
+            raise Refused("读取时启动文件发生变化，请重新载入")
+        revision = digest(
+            os.fsencode(path) + b"\0" + repr(stamp).encode() + b"\0" + data
+        )
+        return Entry(path, data, stat.S_IMODE(meta.st_mode), revision)
 
 
 def properties(data):
@@ -143,23 +175,22 @@ class DesktopEntries:
                 continue
         return [self.detail(name) for name in sorted(names, key=str.casefold)]
 
-    def locate(self, name):
+    def locate(self, name, *, system_only=False):
         if (
             not name.endswith(".desktop")
             or name != Path(name).name
             or any(ord(c) < 32 for c in name)
         ):
             raise Refused("无效的启动项名称")
-        for folder in self.folders:
+        for folder in self.folders[1:] if system_only else self.folders:
             path = folder / name
             try:
                 path.lstat()
             except FileNotFoundError:
                 continue
-            if folder.is_symlink():
-                raise Refused("链接目录中的启动项只读")
-            raw, mode = read_entry(path, folder == self.user)
-            return path, raw, mode
+            return read_entry(path, folder == self.user)
+        if system_only:
+            return None
         raise Refused("启动项已移除")
 
     def detail(self, name):
@@ -173,30 +204,41 @@ class DesktopEntries:
             "reason": "",
             "source": "",
             "revision": "",
+            "restore_revision": "",
+            "restore_note": "",
         }
         try:
-            path, data, _ = self.locate(name)
+            entry = self.locate(name)
+            data = entry.data
             fields = properties(data)
-            user = path.parent == self.user
+            user = entry.path.parent == self.user
             item.update(
                 source="用户" if user else "系统",
-                revision=digest(os.fsencode(path) + b"\0" + data),
+                revision=entry.revision,
             )
             stored = user and data.startswith(MARKER)
             previous = original(data) if stored else data
             title_fields = fields
+            reasons = []
             if stored and previous is None:
-                for folder in self.folders[1:]:
-                    try:
-                        title_fields = properties(read_entry(folder / name, False)[0])
-                        break
-                    except FileNotFoundError:
-                        continue
+                # Removing a personal Hidden=true entry exposes the first
+                # matching system entry, whose command can change independently.
+                fallback = self.locate(name, system_only=True)
+                if fallback is None:
+                    item["restore_revision"] = "absent"
+                    note = "系统条目已不存在，还原只会移除个人禁用设置"
+                else:
+                    title_fields = properties(fallback.data)
+                    item["restore_revision"] = fallback.revision
+                    hidden = title_fields.get("Hidden", "false") == "true"
+                    setting = "禁用" if hidden else "启用"
+                    note = f"还原后将使用系统条目，自启动设置为{setting}"
+                item["restore_note"] = note
+                reasons.append(note)
             title = title_fields.get("Name[zh_CN]") or title_fields.get("Name") or name
             enabled = fields.get("Hidden", "false") == "false"
             only = set(fields.get("OnlyShowIn", "").split(";")) - {""}
             exclude = set(fields.get("NotShowIn", "").split(";")) - {""}
-            reasons = []
             if (only and not only & self.desktops) or exclude & self.desktops:
                 reasons.append("不适用于当前桌面")
             if (program := fields.get("TryExec")) and not shutil.which(program):
@@ -226,10 +268,11 @@ class DesktopEntries:
         before = self.detail(name)
         if before != expected or before["protected"]:
             raise Refused("条目已变化或受保护，未进行修改")
-        path, data, mode = self.locate(name)
-        if digest(os.fsencode(path) + b"\0" + data) != before["revision"]:
+        entry = self.locate(name)
+        if entry.revision != before["revision"]:
             raise Refused("文件已变化，未进行修改")
-        local = path.parent == self.user
+        data, mode = entry.data, entry.mode
+        local = entry.path.parent == self.user
         if before["restore"] and action == "restore":
             output = original(data)
         elif not before["restore"] and action == (
@@ -246,8 +289,8 @@ class DesktopEntries:
             raise Refused("当前配置目录不属于本用户或是符号链接")
         dest = self.user / name
         if output is None:
-            if not local or read_entry(dest, True)[0] != data:
-                raise Refused("覆盖文件已改变")
+            if not local or self.detail(name) != before:
+                raise Refused("覆盖文件或原系统条目已改变，未还原")
             dest.unlink()  # Only the exact, program-created Hidden=true override.
         else:
             if len(output) > LIMIT:
