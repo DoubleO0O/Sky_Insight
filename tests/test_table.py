@@ -28,6 +28,53 @@ class TableTests(unittest.TestCase):
         self.t.accept(frame(2, proc(20, 1), proc(10, 60), proc(30, 80)))
         self.assertEqual([(p["pid"], p["cpu"]) for p in self.t.rows], [(20, 1), (10, 60), (30, 80)])
 
+    def test_paused_churn_bounds_departures_without_replacing_selected_or_pinned_rows(self):
+        self.t.toggle_pin()
+        self.t.select(1)
+        self.t.toggle_lock()
+        self.t.hold_order = True
+        for seq in range(2, 37):
+            self.t.accept(frame(seq, *(proc(pid, 1, seq) for pid in range(100, 356))))
+        self.assertEqual(self.t.order[:2], [("session", 20, 10), ("session", 10, 10)])
+        self.assertEqual(self.t.locked, self.t.selected)
+        self.assertTrue(self.t.selection()["exited"])
+        self.assertEqual(len(self.t.live), 256)
+        self.assertLessEqual(len(self.t.rows), 2 + 1024 + 256)
+        self.assertEqual(self.t.retired_pruned, 34 * 256 - 1024)
+        self.assertEqual(self.t.rows[-1]["start"], 36)
+        self.t.hold_order = False
+        self.t.rebuild()
+        self.assertEqual((len(self.t.rows), self.t.retired_pruned), (258, 0))
+
+    def test_filtered_out_pin_and_selection_still_show_exit_when_filter_is_cleared(self):
+        self.t.toggle_pin()
+        self.t.select(1)
+        self.t.query = "invisible"
+        self.t.rebuild()
+        self.assertEqual(self.t.rows, [])
+        self.t.accept(frame(2, proc(10, 7, 11)))
+        self.t.query = ""
+        self.t.rebuild()
+        self.assertEqual(len(self.t.order), 3)
+        self.assertTrue(self.t.selection()["exited"])
+        self.assertEqual(self.t.rows[0]["pid"], 20)
+        self.assertTrue(self.t.rows[0]["exited"])
+        self.assertIn(("session", 10, 11), self.t.live)
+
+    def test_excess_exits_keep_an_anchor_surrounded_by_high_turnover(self):
+        self.t.accept(frame(2, *(proc(pid, 5) for pid in range(100, 1500))))
+        self.t.select(900)
+        self.t.toggle_lock()
+        anchor = self.t.selected
+        self.t.hold_order = True
+        for seq in range(3, 8):
+            self.t.accept(frame(seq, proc(anchor[1], 4), *(proc(pid, 2, seq) for pid in range(1500, 2200))))
+            self.assertEqual(self.t.order[900], anchor)
+        self.assertLessEqual(len(self.t.rows), 1024 + 701)
+        self.t.accept(frame(1, proc(8, 1), boot="rebooted"))
+        self.assertEqual(self.t.retired_pruned, 0)
+        self.assertEqual(len(self.t.rows), 1)
+
     def test_live_trace_breaks_on_a_skipped_sample_and_after_suspend(self):
         for seq, extra in ((3, {}), (4, {"suspended_ms": 60000})):
             value = dict(frame(seq, proc(10, 5)), cpu={"busy": 5},

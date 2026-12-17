@@ -1,7 +1,8 @@
 """Pure presentation state. No process management is keyed by a view index."""
+import math
 from collections import deque
 from datetime import datetime
-import math
+from itertools import chain
 
 from groups import application_key, display_name, task_name
 
@@ -11,6 +12,8 @@ STATES = {
     "P": "已停放", "x": "已退出", "W": "等待",
 }
 SORTS = ("cpu", "rss", "pid", "name", "threads", "start")
+# Pausing order must not turn short-lived tasks into an unbounded second history.
+RETIRED_LIMIT = 1024
 
 
 def identity(frame, task):
@@ -93,6 +96,7 @@ class ProcessTable:
         self.normalized = False
         self.binary = True
         self._retired = {}
+        self.retired_pruned = 0
         self.trace = deque(maxlen=60)
         self._step_after = None
 
@@ -112,16 +116,20 @@ class ProcessTable:
             self.pins.clear()
             self.order.clear()
             self._retired.clear()
+            self.retired_pruned = 0
             self.trace.clear()
             self.collapsed.clear()
             self.selected = self.locked = None
         before, self.frame = self.live, frame
         self.live = {identity(frame, p): p for p in frame["processes"]}
-        for key in self.order:
-            if key not in self.live and key in before:
-                if self.hold_order or self.locked == key or key == self.selected or key in self.pins:
-                    self._retired[key] = {**before[key], "exited": True, "cpu": None}
-        self._retired = {k: v for k, v in self._retired.items() if k not in self.live}
+        # A filter or collapsed group can hide a pinned or selected process.
+        # Preserve its departure even when it has no visible row this frame.
+        tracked = self.pins | {self.selected, self.locked}
+        for key in chain(self.order if self.hold_order else (), tracked):
+            if key in before and key not in self.live and key not in self._retired:
+                self._retired[key] = {**before[key], "exited": True, "cpu": None}
+        if self._retired:
+            self._retired = {k: v for k, v in self._retired.items() if k not in self.live}
         cpu, mem = frame.get("cpu"), frame.get("memory")
         used = mem and mem["used"]
         self.trace.append((cpu and cpu["busy"], 100 * used / mem["total"] if used is not None else None))
@@ -178,10 +186,24 @@ class ProcessTable:
         self.rebuild()
         return True
 
-    def rebuild(self):
+    def trim_retired(self):
         if not self.hold_order:
-            self._retired = {k: v for k, v in self._retired.items()
-                             if k == self.locked or k == self.selected or k in self.pins}
+            self.retired_pruned = 0
+        if not self._retired or (self.hold_order and len(self._retired) <= RETIRED_LIMIT):
+            return False
+        protected = self.pins | {self.selected, self.locked}
+        if not self.hold_order:
+            self._retired = {k: v for k, v in self._retired.items() if k in protected}
+            return False
+        expired = [k for k in self._retired if k not in protected]
+        remove = expired[:-RETIRED_LIMIT]
+        for key in remove:
+            del self._retired[key]
+        self.retired_pruned += len(remove)
+        return bool(remove)
+
+    def rebuild(self):
+        pruned = self.trim_retired()
         records = {**self._retired, **self.live}
         visible = {k: v for k, v in records.items() if self.matches(v)}
         sorted_keys = sorted(visible, key=lambda k: sort_key(visible[k], self.sort, self.descending))
@@ -200,6 +222,11 @@ class ProcessTable:
             old = [k for k in self.order if k in visible]
             retained = set(old)
             order = old + [k for k in sorted_keys if k not in retained]
+            if pruned and self.selected in retained:
+                # Rows above the selection may have aged out during churn.
+                anchor = self.order.index(self.selected)
+                order.remove(self.selected)
+                order.insert(min(anchor, len(order)), self.selected)
         else:
             order = sorted_keys
             if self.locked in visible and self.locked in self.order:

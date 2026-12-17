@@ -23,7 +23,7 @@ gi.require_version("Gdk", "4.0")
 from controls import ProcessControls
 from feed import Feed, boot_ms, fresh
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
-from model import SORTS, ProcessTable, cpu_caption, percent, size, stamp
+from model import RETIRED_LIMIT, SORTS, ProcessTable, cpu_caption, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
 
 HERE = Path(__file__).resolve().parent
@@ -173,7 +173,7 @@ class Monitor(Gtk.Application):
             self.build_navigation()
         title = box(spacing=12)
         title.append(label("应急进程表" if self.emergency else "应用与进程", "title", hexpand=True))
-        self.hold = button("暂停排序", self.hold_changed, "固定各行位置，继续刷新数值  Ctrl+L", toggle=True)
+        self.hold = button("暂停排序", self.hold_changed, f"固定各行位置，继续刷新数值。额外保留最近 {RETIRED_LIMIT} 个已退出进程，选中和固定项另行保留。  Ctrl+L", toggle=True)
         self.freeze = button("暂停刷新", self.freeze_changed, "冻结当前显示，继续采样  Ctrl+P", toggle=True)
         title.append(self.hold)
         title.append(self.freeze)
@@ -645,7 +645,8 @@ class Monitor(Gtk.Application):
                                [p[1] for p in table.trace])
         scale = "整机 100%" if table.normalized else "单核 100%"
         window = f"{frame['window_ms'] / 1000:.2f} 秒" if frame["window_ms"] else "建立基线"
-        self.footer.set_text(f"显示 {len(table.rows)} 项  ·  当前 {len(table.live)} 个进程  ·  CPU {scale}  ·  采样间隔 {window}  ·  未读 {frame['unreadable']}  ·  跳帧 {frame['dropped'] + (self.feed.dropped if self.feed else 0)}")
+        pruned = f"已移除 {table.retired_pruned} 个旧退出行  ·  " if table.retired_pruned else ""
+        self.footer.set_text(f"{pruned}显示 {len(table.rows)} 项  ·  当前 {len(table.live)} 个进程  ·  CPU {scale}  ·  采样间隔 {window}  ·  未读 {frame['unreadable']}  ·  跳帧 {frame['dropped'] + (self.feed.dropped if self.feed else 0)}")
 
     def search_changed(self, entry):
         self.table.query = entry.get_text()
