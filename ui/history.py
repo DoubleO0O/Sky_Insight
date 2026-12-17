@@ -77,6 +77,12 @@ class Consumer:
     def key(self, boot):
         return boot, self.pid, self.start
 
+    @property
+    def io_rate(self):
+        if self.read is None or self.write is None:
+            return None
+        return self.read + self.write
+
 
 @dataclass(slots=True, frozen=True)
 class Point:
@@ -110,6 +116,11 @@ class Point:
     @property
     def cpu_warning(self):
         return cpu_warning(self.cpu_ticks, self.cpu_expected) if self.cpu is None else ""
+
+    @property
+    def max_task_cpu(self):
+        """Highest recorded single-process reading, in units of one logical CPU."""
+        return max((task.cpu for task in self.tasks if task.cpu is not None), default=None)
 
     @property
     def key(self):

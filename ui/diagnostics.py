@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from model import percent, size, stamp
 
 MIB = 1024**2
+CPU_THRESHOLD = 85
+STALL_THRESHOLD = 5
 CPU = "CPU 繁忙"
 SINGLE = "单进程 CPU 峰值"
 MEMORY = "内存压力"
@@ -32,15 +34,15 @@ def quantity(value, unit):
 
 def indicators(p):
     """Each score compares the same measurement within one event type."""
-    if (p.cpu or 0) >= 85 or (p.cpu_psi or 0) >= 10:
+    if (p.cpu or 0) >= CPU_THRESHOLD or (p.cpu_psi or 0) >= 10:
         yield CPU, (p.cpu or 0, p.cpu_psi or 0)
     else:
-        highest = max((t.cpu or 0 for t in p.tasks), default=0)
-        if highest >= 85:
+        highest = p.max_task_cpu
+        if highest is not None and highest >= CPU_THRESHOLD:
             yield SINGLE, (highest,)
     if (
         (p.memory or 0) >= 90
-        or (p.mem_psi or 0) >= 5
+        or (p.mem_psi or 0) >= STALL_THRESHOLD
         or (p.swap_in or 0) >= MIB
         or (p.swap_out or 0) >= MIB
     ):
@@ -49,7 +51,7 @@ def indicators(p):
             (p.mem_psi or 0, (p.swap_out or 0) + (p.swap_in or 0), p.memory or 0),
         )
     traffic = (p.disk_read or 0) + (p.disk_write or 0)
-    if (p.io_psi or 0) >= 5 or traffic >= 32 * MIB:
+    if (p.io_psi or 0) >= STALL_THRESHOLD or traffic >= 32 * MIB:
         yield IO, (p.io_psi or 0, traffic)
     if (p.gpu or 0) >= 90:
         yield GPU, (p.gpu,)
@@ -62,7 +64,7 @@ def observation(kind, p):
     if kind == CPU:
         return f"忙碌 {percent(p.cpu)}，等待 {percent(p.cpu_psi)}"
     if kind == SINGLE:
-        return f"单核口径最高 {percent(max(t.cpu or 0 for t in p.tasks))}"
+        return f"单核口径最高 {percent(p.max_task_cpu)}"
     if kind == MEMORY:
         return (
             f"占用 {percent(p.memory)}，停顿 {percent(p.mem_psi)}，"
@@ -76,11 +78,11 @@ def observation(kind, p):
 
 
 def assessment(kind, p):
-    if kind == CPU and (p.cpu or 0) >= 85 and (p.cpu_psi or 0) >= 10:
+    if kind == CPU and (p.cpu or 0) >= CPU_THRESHOLD and (p.cpu_psi or 0) >= 10:
         return "疑似 CPU 争用"
     if (
         kind == MEMORY
-        and (p.mem_psi or 0) >= 5
+        and (p.mem_psi or 0) >= STALL_THRESHOLD
         and (
             (p.memory or 0) >= 90 or (p.swap_out or 0) >= MIB or (p.swap_in or 0) >= MIB
         )
@@ -88,7 +90,7 @@ def assessment(kind, p):
         return "疑似内存瓶颈"
     if (
         kind == IO
-        and (p.io_psi or 0) >= 5
+        and (p.io_psi or 0) >= STALL_THRESHOLD
         and (p.disk_read or 0) + (p.disk_write or 0) >= 32 * MIB
     ):
         return "疑似 I/O 瓶颈"
@@ -128,7 +130,7 @@ def related(kind, p):
     if kind == IO:
 
         def score(task):
-            return (task.read or 0) + (task.write or 0)
+            return task.io_rate or 0
 
         formatter = rate
         label = "同期读写"
@@ -216,6 +218,34 @@ class Event:
     @property
     def reading(self):
         return observation(self.title, self.peak)
+
+    @property
+    def metric(self):
+        """Display a measured trigger at the peak, even when the first trigger differed."""
+        p = self.peak
+        if self.title == SINGLE:
+            return "max_task_cpu"
+        if self.title == CPU:
+            return "cpu" if (p.cpu or 0) >= CPU_THRESHOLD else "cpu_psi"
+        if self.title == MEMORY:
+            if (p.mem_psi or 0) >= STALL_THRESHOLD:
+                return "mem_psi"
+            if max(p.swap_in or 0, p.swap_out or 0) >= MIB:
+                return "swap_in" if (p.swap_in or 0) > (p.swap_out or 0) else "swap_out"
+            return "memory"
+        if self.title == IO:
+            if (p.io_psi or 0) >= STALL_THRESHOLD:
+                return "io_psi"
+            return (
+                "disk_read"
+                if (p.disk_read or 0) > (p.disk_write or 0)
+                else "disk_write"
+            )
+        if self.title == HEAT:
+            return "cpu_temp" if (p.cpu_temp or 0) >= (p.gpu_temp or 0) else "gpu_temp"
+        if self.title == GPU:
+            return "gpu"
+        raise ValueError("Unknown pressure event")
 
     @property
     def assessment(self):

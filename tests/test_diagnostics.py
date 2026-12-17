@@ -47,7 +47,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIsNone(old.sensor_ms)
         self.assertIsNone(old.swap_in)
         self.assertEqual(old.tasks, p.tasks)
-        for bad in (dict(cpu_temp=500), dict(cpu_mhz=-1), dict(sensor_ms="unknown")):
+        for bad in ({"cpu_temp": 500}, {"cpu_mhz": -1}, {"sensor_ms": "unknown"}):
             with self.assertRaises(ArchiveError):
                 decode(encode(dataclasses.replace(p, **bad)))
 
@@ -62,6 +62,60 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn("99.0%", alert.reading)
         self.assertIn("MHz", alert.context)
         self.assertIn("°C", alert.context)
+
+    def test_peak_chart_follows_the_trigger_instead_of_the_previous_chart(self):
+        for reading, metric in [
+            ({"cpu": 96}, "cpu"),
+            ({"cpu": None, "cpu_psi": 32}, "cpu_psi"),
+            ({"memory": 94}, "memory"),
+            ({"memory": 32, "mem_psi": 92}, "mem_psi"),
+            ({"swap_in": 3 << 20}, "swap_in"),
+            ({"swap_in": 3 << 20, "swap_out": 4 << 20}, "swap_out"),
+            ({"disk_read": 23 << 20, "disk_write": 10 << 20}, "disk_read"),
+            ({"disk_read": None, "disk_write": 50 << 20, "io_psi": 2}, "disk_write"),
+            ({"io_psi": 12}, "io_psi"),
+            ({"gpu": 97}, "gpu"),
+            ({"cpu_temp": 95, "gpu_temp": None}, "cpu_temp"),
+            ({"cpu_temp": 93, "gpu_temp": 96}, "gpu_temp"),
+        ]:
+            with self.subTest(metric=metric):
+                (alert,) = events([point(1, **reading)])
+                self.assertEqual(alert.metric, metric)
+                self.assertIsNotNone(getattr(alert.peak, metric))
+
+    def test_trigger_and_time_are_taken_from_the_peak_not_the_first_sample(self):
+        start = point(1, memory=93)
+        peak = point(2, memory=65, mem_psi=43)
+        (alert,) = events([start, peak])
+        self.assertEqual((alert.metric, alert.peak.key), ("mem_psi", peak.key))
+
+    def test_single_process_peak_is_not_whole_machine_cpu(self):
+        base = point(1, cpu=24)
+        task = dataclasses.replace(base.tasks[0], cpu=186.8)
+        busy = dataclasses.replace(base, tasks=(*base.tasks, task))
+        (alert,) = events([busy])
+        self.assertEqual(alert.metric, "max_task_cpu")
+        self.assertEqual(getattr(alert.peak, alert.metric), 186.8)
+        self.assertIsNone(dataclasses.replace(base, tasks=()).max_task_cpu)
+        self.assertIsNone(
+            dataclasses.replace(
+                base, tasks=(dataclasses.replace(task, cpu=None),)
+            ).max_task_cpu
+        )
+        self.assertEqual(
+            dataclasses.replace(
+                base, tasks=(dataclasses.replace(task, cpu=0),)
+            ).max_task_cpu,
+            0,
+        )
+
+    def test_partial_io_is_not_reported_as_a_known_total(self):
+        p = point(1, io_psi=18)
+        partial = dataclasses.replace(p.tasks[0], read=2**21, write=None)
+        self.assertIsNone(partial.io_rate)
+        (alert,) = events([dataclasses.replace(p, tasks=(partial,))])
+        self.assertNotIn("editor", alert.related)
+        self.assertEqual(dataclasses.replace(partial, write=0).io_rate, 2**21)
 
     def test_sparse_archive_gaps_and_restarts_never_become_continuous_pressure(self):
         alerts = events(

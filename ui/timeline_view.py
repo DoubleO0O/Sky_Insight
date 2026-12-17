@@ -1,11 +1,26 @@
 """Interactive, read-only timeline. No controls from the live process table."""
 from datetime import datetime
-from gi.repository import Gtk, Pango
 
 from diagnostics import context, missing, quantity
-from history import METRICS, SENSOR_METRICS, TOP, aggregate, describe, events, find_consumer, matching_consumers, select_peak
+from gi.repository import Gtk, Pango
+from history import (
+    METRICS,
+    SENSOR_METRICS,
+    TOP,
+    aggregate,
+    describe,
+    events,
+    find_consumer,
+    matching_consumers,
+    select_peak,
+)
 from model import percent, size, stamp
 from widgets import box, button, label
+
+# Derived from the retained ranking, not a new field in the archive or system reports.
+CHARTS = {**METRICS, "max_task_cpu": ("进程 CPU 最高值", "%")}
+MEMORY_CHARTS = ("memory", "mem_psi", "swap_out", "swap_in")
+IO_CHARTS = ("disk_read", "disk_write", "io_psi")
 
 
 def reading(point, metric):
@@ -14,25 +29,38 @@ def reading(point, metric):
         if metric == "cpu" and point.cpu_warning:
             return point.cpu_warning
         return "缺测"
-    unit = METRICS[metric][1]
+    unit = CHARTS[metric][1]
     if unit in ("°C", "MHz"):
         return quantity(value, unit)
     return percent(value) if unit == "%" else f"{size(value)}/s"
 
 
+def task_value(task, metric):
+    if metric in MEMORY_CHARTS:
+        return task.rss
+    if metric == "disk_read":
+        return task.read
+    if metric == "disk_write":
+        return task.write
+    if metric == "io_psi":
+        return task.io_rate
+    return task.cpu
+
+
 def format_task(task, metric):
-    if metric in ("memory", "mem_psi", "swap_out", "swap_in"):
-        return size(task.rss)
-    if metric in ("disk_read", "disk_write", "io_psi"):
-        value = task.read if metric == "disk_read" else task.write
+    value = task_value(task, metric)
+    if metric in MEMORY_CHARTS:
+        return size(value)
+    if metric in IO_CHARTS:
         return "—" if value is None else f"{size(value)}/s"
-    return percent(task.cpu)
+    return percent(value)
 
 
 def rank(tasks, metric):
-    column = {"memory": "rss", "mem_psi": "rss", "swap_out": "rss", "swap_in": "rss",
-              "disk_read": "read", "disk_write": "write", "io_psi": "write"}.get(metric, "cpu")
-    return sorted(tasks, key=lambda p: (getattr(p, column) is None, -(getattr(p, column) or 0), p.pid))
+    def order(task):
+        value = task_value(task, metric)
+        return value is None, -(value or 0), task.pid
+    return sorted(tasks, key=order)
 
 
 class TimelineView:
@@ -58,14 +86,14 @@ class TimelineView:
         self.widget.append(self.archive_bar)
         body = box(True, 12)
         self.body = body
-        scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=body)
+        self.scroll = scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=body)
         scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self.widget.append(scroll)
         panel = box(True, 9, "surface")
         panel.add_css_class("history-panel")
         tools = box(spacing=8)
         self.metric = "cpu"
-        self.picker = Gtk.DropDown.new_from_strings([v[0] for v in METRICS.values()])
+        self.picker = Gtk.DropDown.new_from_strings([v[0] for v in CHARTS.values()])
         self.picker.connect("notify::selected", self.change_metric)
         tools.append(self.picker)
         self.readout = label("", "value", hexpand=True, ellipsize=Pango.EllipsizeMode.END)
@@ -212,7 +240,7 @@ class TimelineView:
         self.show()
 
     def change_metric(self, dropdown, _):
-        self.metric = tuple(METRICS)[dropdown.get_selected()]
+        self.metric = tuple(CHARTS)[dropdown.get_selected()]
         self.show()
 
     def on_scroll(self, controller, dx, dy):
@@ -325,7 +353,7 @@ class TimelineView:
         self.cursor.set_value(self.index)
         self.busy = False
         self.follow.set_sensitive(self.selected is not None or self.archive is not None)
-        self.readout.set_text(f"{stamp(current.wall_ms)}   {reading(current, self.metric)}")
+        self.readout.set_text(f"{stamp(current.measured_at(self.metric))}   {reading(current, self.metric)}")
         self.first.set_text(stamp(self.drawing[0].wall_ms))
         self.last.set_text(stamp(self.drawing[-1].wall_ms))
         peak = select_peak(self.drawing, self.metric)
@@ -355,7 +383,12 @@ class TimelineView:
     def fill_details(self, current):
         tasks = matching_consumers(current, self.query) if self.query else current.tasks
         ordering = rank(tasks, self.metric)
-        title = "同期 CPU 排行" if self.metric in SENSOR_METRICS or self.metric in ("net_up","net_down") else "当时的主要进程"
+        if self.metric in MEMORY_CHARTS:
+            title = "同期进程 RSS 排行"
+        elif self.metric in IO_CHARTS:
+            title = {"disk_read": "同期读取排行", "disk_write": "同期写入排行", "io_psi": "同期读写合计排行"}[self.metric]
+        else:
+            title = "同期进程 CPU 排行（单核 100%）"
         self.tasks_title.set_text(f"此时匹配 {len(tasks)} 项 · 前 {TOP} 名" if self.query else title)
         for index, (name, amount) in enumerate(self.rankings):
             if index >= len(ordering):
@@ -374,6 +407,8 @@ class TimelineView:
         note = f"{context(current)}。采样窗口 {resolution}。同期出现不证明因果，短于窗口的峰值可能漏采。"
         if self.metric in SENSOR_METRICS:
             note += " 传感器按独立周期更新，连续点可能来自同一读数。"
+        elif self.metric == "max_task_cpu":
+            note += " 每个采样点取已记录进程中的最高值。多线程可超过 100%，各点可能来自不同进程。"
         if absent:
             note += "  缺测 " + absent
         self.explanation.set_text(note)
@@ -394,14 +429,15 @@ class TimelineView:
         self.events_box.append(label("按发生时间倒序列出最多五项。峰值按该类事件的主要指标定位。"
                                      "仅凭这些信号无法确认卡顿原因。", "caption", wrap=True))
         for alert in reversed(alerts):
-            def jump(_, key=alert.peak.key):
-                self.jump_to(key)
-            when = stamp(alert.peak.wall_ms)
+            metric = alert.metric
+            def jump(_, key=alert.peak.key, chart=metric):
+                self.jump_to(key, chart)
+            when = stamp(alert.peak.measured_at(metric))
             heading = f"{alert.title}   ·   {alert.assessment}   ·   {alert.duration}"
             row = box(True, 3)
             head = box()
             head.append(label(heading, "section-title", hexpand=True, wrap=True))
-            head.append(button("查看峰值", jump, f"转到 {when} 的观测点"))
+            head.append(button("查看峰值", jump, f"转到 {when} 的{CHARTS[metric][0]}并显示同期排行"))
             row.append(head)
             row.append(label(f"{stamp(alert.first.wall_ms)} 起   ·   {when}   {alert.reading}", wrap=True))
             details = f"{alert.related}。{alert.context}。"
@@ -413,9 +449,19 @@ class TimelineView:
             row.append(info)
             self.events_box.append(row)
 
-    def jump_to(self, key):
+    def jump_to(self, key, metric=None):
         self.selected = key
-        self.show()
+        if metric is None:
+            self.show()
+            return
+        self.query = ""
+        self.lookup.set_text("")
+        if self.metric == metric:
+            self.show()
+        else:
+            self.picker.set_selected(tuple(CHARTS).index(metric))
+        self.cursor.grab_focus()
+        self.scroll.get_vadjustment().set_value(0)
 
     def draw(self, area, ctx, width, height):
         points = self.drawing
@@ -431,7 +477,9 @@ class TimelineView:
             ctx.stroke()
         values = [getattr(p, self.metric) for p in points]
         low = min(0, min((v for v in values if v is not None), default=0))
-        limit = 100 if METRICS[self.metric][1] == "%" else max(1, max((v or 0 for v in values), default=1) * 1.08)
+        limit = max(1, max((v or 0 for v in values), default=1) * 1.08)
+        if CHARTS[self.metric][1] == "%":
+            limit = max(100, limit) if self.metric == "max_task_cpu" else 100
         scale = (width - 2) / max(1, len(points)-1)
         positions = {p.key: 1 + i*scale for i, p in enumerate(points)}
         if any(self.marks) and (selection := self.selection()):
