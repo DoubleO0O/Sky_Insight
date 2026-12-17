@@ -16,7 +16,7 @@ NOTES = {
     "basic": "CPU 按单核 100% 计，常驻内存是包含共享页的快速估算。读写量为内核记账值，可能受缓存影响。",
     "memory": "按需读取 smaps_rollup。PSS 按共享者分摊。USS 估计为 Private_Clean + Private_Dirty。单列 hugetlb，不计入 USS 或 PSS。",
     "files": "只列有权访问的普通文件和目录。定位前会核对路径、设备和 inode。仅传递所选文件给本地 Sky Harbor。",
-    "connections": "仅列本进程持有描述符的 TCP、UDP 连接。本机地址在左，对端在右。可能与其他进程共享，进程流量归属未知。未读取通信内容。",
+    "connections": "本机地址在左，对端在右。选中已建立的 TCP 连接，可单次测量收发速率。连接可能由多个进程共享，无法确认各自用量。",
 }
 
 
@@ -106,6 +106,8 @@ class Inspector:
     def __init__(self, app, key):
         self.app, self.key = app, key
         self.reader = Reader("details.py")
+        self.traffic = Reader("details.py", timeout=4)
+        self.consent = None
         self.location = None
         self.data = {}
         self.tab = "basic"
@@ -129,6 +131,8 @@ class Inspector:
         self.items = PickList()
         self.content.append(self.items.widget)
         self.items.selection.connect("notify::selected", self.choose_file)
+        self.usage = label("", "cell", wrap=True, selectable=True)
+        self.content.append(self.usage)
         self.path = label("", "cell", selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
         self.content.append(self.path)
         foot = box()
@@ -136,12 +140,15 @@ class Inspector:
         foot.append(self.status)
         self.reveal = button("在 Harbor 中定位", self.reveal_file)
         foot.append(self.reveal)
+        self.measure = button("测量此连接", self.ask_usage, "仅读取所选 TCP 连接的内核计数，约 1 秒")
+        foot.append(self.measure)
         foot.append(button("关闭", lambda _: self.window.close()))
         self.content.append(foot)
         self.window.present()
         self.reload()
 
     def close(self, *_):
+        self.cancel_usage()
         self.reader.stop()
         if self.app.inspector is self:
             self.app.inspector = None
@@ -163,6 +170,78 @@ class Inspector:
     def choose_file(self, *_):
         if self.tab == "files":
             self.set_location(self.items.selected())
+        if self.tab == "connections":
+            self.cancel_usage()
+            self.enable_measure()
+
+    def cancel_usage(self):
+        if self.consent is not None:
+            self.consent.cancel()
+            self.consent = None
+        self.traffic.stop()
+        self.usage.set_text("")
+        self.usage.set_visible(False)
+
+    def enable_measure(self):
+        row = self.items.selected() or {}
+        self.measure.set_sensitive(
+            self.tab == "connections"
+            and row.get("protocol") in ("TCP", "TCP6")
+            and row.get("state") == "已连接"
+            and self.consent is None
+            and self.traffic.cancel is None
+        )
+
+    def ask_usage(self, *_):
+        row = self.items.selected()
+        if not row or self.tab != "connections" or not self.measure.get_sensitive():
+            return
+        self.cancel_usage()
+        self.consent = Gio.Cancellable()
+        self.enable_measure()
+        dialog = Gtk.AlertDialog(
+            message="允许本次 TCP 流量测量？",
+            detail=(
+                f"PID {self.key[1]}    ·    {row['local']}  →  {row['peer']}\n\n"
+                "约 1 秒内只读取这条连接的内核字节计数。不会读取通信正文、保存地址或开启后台计量。"
+                "连接可能由多个进程共享，结果不能作为该进程的独占流量。"
+            ),
+        )
+        dialog.set_buttons(["取消", "允许本次测量"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+        dialog.choose(self.window, self.consent, self.usage_decided, (row, self.consent))
+
+    def usage_decided(self, dialog, result, pending):
+        row, token = pending
+        if token is not self.consent:
+            return
+        self.consent = None
+        try:
+            allowed = dialog.choose_finish(result) == 1
+        except GLib.Error:
+            allowed = False
+        if allowed and self.tab == "connections" and row is self.items.selected():
+            self.usage.set_text("正在测量这条连接…")
+            self.usage.set_visible(True)
+            self.traffic.read(
+                {"kind": "tcp_usage", "key": self.key, "connection": row, "consent": True},
+                self.show_usage,
+            )
+        self.enable_measure()
+
+    def show_usage(self, result):
+        self.enable_measure()
+        if "error" in result:
+            self.usage.set_text(result["error"])
+            return
+        binary, bits = self.app.table.binary, self.app.bits
+        self.usage.set_text(
+            f"连接速率   ↓ {speed(result['rx_bps'], binary, bits)}    ↑ {speed(result['tx_bps'], binary, bits)}"
+            f"    ·    {result['duration_s']:.2f} 秒    ·    {stamp(result['time'])}\n"
+            f"收到 {size(result['rx_bytes'], binary)}，发出 {size(result['tx_bytes'], binary)}"
+            f"（含重传 {size(result['retransmit_bytes'], binary)}）。仅计 TCP 数据，不含协议头。进程分摊未知。"
+        )
 
     def reveal_file(self, *_):
         if not self.location:
@@ -193,10 +272,13 @@ class Inspector:
         child.wait_check_async(None, finished)
 
     def reload(self, *_):
+        self.cancel_usage()
         self.reader.stop()
         self.data = {}
         self.set_location(None)
         self.items.update([], str)
+        self.measure.set_visible(self.tab == "connections")
+        self.enable_measure()
         self.groups.update([])
         self.hint.set_text(NOTES[self.tab])
         self.panel.set_visible(self.tab in ("basic", "memory"))

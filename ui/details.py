@@ -11,6 +11,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 MAX_FDS = 4096
 MAX_CONNECTIONS = 512
 MAX_NET_ROWS = 65536
@@ -257,6 +260,45 @@ def inspect_task(key, kind):
     return result
 
 
+def measure_tcp(key, row):
+    """Bind each reading to the selected task, namespace and open descriptor."""
+    import tcp_usage
+
+    if (
+        row.get("protocol") not in ("TCP", "TCP6")
+        or row.get("state") != "已连接"
+        or not row.get("fds")
+        or type(row.get("inode")) is not int
+        or not 0 < row["inode"] <= 0xFFFFFFFF
+    ):
+        raise Changed("只能测量已建立的 TCP 连接")
+    with open_task(key) as (base, _):
+
+        def verify():
+            if base.stat().st_uid != os.geteuid():
+                raise Changed("只能测量当前用户的连接")
+            if not os.path.samefile(base / "ns/net", "/proc/self/ns/net"):
+                raise Changed("连接位于其他网络命名空间，无法安全计量")
+            for fd in row["fds"]:
+                if type(fd) is not int or fd < 0:
+                    continue
+                try:
+                    if os.readlink(base / "fd" / str(fd)) == f"socket:[{row['inode']}]":
+                        return
+                except FileNotFoundError:
+                    continue
+            raise Changed("连接已关闭或描述符发生变化，请重新读取")
+
+        verify()
+        visible, _ = read_connections(base, {row["inode"]: row["fds"]})
+        if row not in visible:
+            raise Changed("原连接已变化，请重新读取")
+        try:
+            return tcp_usage.measure(row, verify)
+        except tcp_usage.Unavailable as exc:
+            raise Changed(str(exc)) from exc
+
+
 def file_users(path, candidates=None):
     """One-time reverse lookup by device and inode. No claims about file locks."""
     path = os.fspath(path)
@@ -312,6 +354,10 @@ def lookup_owners(info, path, candidates, inspection_fd):
 
 
 def process_request(request):
+    if request["kind"] == "tcp_usage":
+        if request.get("consent") is not True:
+            raise Changed("尚未允许本次连接计量")
+        return measure_tcp(request["key"], request["connection"])
     if request["kind"] == "owners":
         return file_users(request["path"])
     if request["kind"] == "reveal":
