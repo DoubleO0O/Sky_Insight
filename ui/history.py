@@ -159,7 +159,7 @@ def complete_sum(rows, field):
 def endpoints(system):
     # Partitions and virtual mappings repeat their underlying device I/O.
     disks = [d for d in system.get("disks", {}).values() if d["layer"] == "device"]
-    nets = [n for n in system.get("interfaces", {}).values() if n["physical"]]
+    nets = [n for n in system.get("interfaces", {}).values() if n.get("physical") is True]
     return disks, nets
 
 
@@ -176,6 +176,9 @@ def recorded_label(value, limit):
 def digest(frame, pins, top=TOP):
     sys = frame.get("system") or {}
     disks, nets = endpoints(sys)
+    classified = "/proc/net/dev" not in sys.get("errors", {}) and all(
+        n.get("physical") is not None for n in sys.get("interfaces", {}).values()
+    )
     memory = frame.get("memory")
     used = memory and memory.get("used")
     hardware = frame.get("hardware") or {}
@@ -224,7 +227,8 @@ def digest(frame, pins, top=TOP):
                  frame.get("window_ms"), None, cpu.get("busy"),
                  used / memory["total"] * 100 if used is not None and memory["total"] else None,
                  complete_sum(disks, "read_bps"), complete_sum(disks, "write_bps"),
-                 complete_sum(nets, "rx_bps"), complete_sum(nets, "tx_bps"),
+                 complete_sum(nets, "rx_bps") if classified else None,
+                 complete_sum(nets, "tx_bps") if classified else None,
                  pressure("cpu"), pressure("memory"), pressure("io"), sys.get("swap_out_bps"),
                  gpu, tuple(compact), (len(disks), len(nets), recorded_label(hardware.get("gpu_state"), 256)),
                  sys.get("swap_in_bps"), *sensor_context(hardware),

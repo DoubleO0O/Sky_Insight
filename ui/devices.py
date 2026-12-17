@@ -10,6 +10,14 @@ DISK_GAPS = {
     "counter_reset": "计数回退，跳过本次区间",
 }
 POWER_STATES = {"Charging": "充电", "Discharging": "放电", "Not charging": "未充电", "Full": "已充满"}
+NETWORK_GAPS = {
+    "unknown_identity": "无法确认接口身份，暂停计算速率",
+    "baseline": "等待同一接口的下一次采样",
+    "changed": "接口已变化，正在重新采样",
+    "rx_reset": "接收计数回退，本次接收速率缺测",
+    "tx_reset": "发送计数回退，本次发送速率缺测",
+    "counter_reset": "收发计数回退，跳过本次区间",
+}
 
 
 def quantity(value, unit, decimals=1):
@@ -188,18 +196,27 @@ def storage(system, hw, binary):
 
 
 def network(system, binary, bits):
-    for physical, title in [(True, "设备接口"), (False, "回环与虚拟接口")]:
+    if problem := system.get("errors", {}).get("/proc/net/dev"):
+        reason = {
+            "PermissionDenied": "没有读取权限",
+            "NotFound": "系统未提供接口统计",
+            "InvalidData": "接口数据不完整",
+        }.get(problem, "读取失败")
+        yield "网络计数器", [("接口统计", reason, "总览已暂停合计，仍可查看有效接口")]
+    for physical, title in [(True, "设备接口"), (False, "回环与虚拟接口"), (None, "类型未确认")]:
         rows = []
         for row in system.get("interfaces", {}).values():
-            if row["physical"] != physical:
+            if row.get("physical") is not physical:
                 continue
             rx = speed(row.get("rx_bps"), binary, bits)
             tx = speed(row.get("tx_bps"), binary, bits)
+            totals = f"累计收 {size(row['rx'], binary)}   发 {size(row['tx'], binary)}"
+            note = NETWORK_GAPS.get(row.get("rate_status"))
             rows.append(
                 (
                     row["name"],
                     f"收 {rx}    发 {tx}",
-                    f"累计收 {size(row['rx'], binary)}   发 {size(row['tx'], binary)}",
+                    f"{note}  ·  {totals}" if note else totals,
                 )
             )
         if rows:

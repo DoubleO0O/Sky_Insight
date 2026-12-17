@@ -1,5 +1,6 @@
 //! Device counters use a common monotonic interval, and never bridge missing samples.
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -245,13 +246,33 @@ pub struct Interface {
     pub tx: u64,
     pub rx_bps: Option<f64>,
     pub tx_bps: Option<f64>,
-    pub physical: bool,
+    pub physical: Option<bool>,
+    pub rate_status: &'static str,
+    #[serde(skip)]
+    node: Option<(u64, u64)>,
+}
+
+fn net_node(path: &Path) -> Option<(u64, u64)> {
+    let meta = path.metadata().ok()?;
+    meta.is_dir().then(|| (meta.dev(), meta.ino()))
+}
+
+// A replacement can request the previous name and ifindex. Bracket the
+// /proc/net/dev read with the identities of the underlying sysfs directories.
+fn net_nodes(root: &Path) -> BTreeMap<OsString, (u64, u64)> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return BTreeMap::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| Some((entry.file_name(), net_node(&entry.path())?)))
+        .collect()
 }
 
 impl Interface {
     fn parse(line: &str) -> Option<Self> {
         let (key, counters) = line.rsplit_once(':')?;
-        let name = key.trim();
+        let name = key.trim_ascii();
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
             return None;
         }
@@ -263,15 +284,62 @@ impl Interface {
             tx: fields.nth(7)?.parse().ok()?,
             rx_bps: None,
             tx_bps: None,
-            physical: false,
+            physical: None,
+            node: None,
+            rate_status: "unknown_identity",
         })
     }
+
+    fn identify(&mut self, root: &Path, before: &BTreeMap<OsString, (u64, u64)>) {
+        let Some(&node) = before.get(OsStr::new(&self.name)) else {
+            return;
+        };
+        let path = root.join(&self.name);
+        let index = fs::read_to_string(path.join("ifindex"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&n| n > 0);
+        let physical = path.join("device").try_exists().ok();
+        if net_node(&path) != Some(node) {
+            self.rate_status = "changed";
+            return;
+        }
+        self.index = index;
+        self.physical = physical;
+        self.node = Some(node);
+        if self.identified() {
+            self.rate_status = "baseline";
+        }
+    }
+
+    fn identified(&self) -> bool {
+        self.index.is_some_and(|n| n > 0) && self.node.is_some() && self.physical.is_some()
+    }
+
     fn derive(&mut self, prev: &Self, seconds: f64) {
-        if self.index.is_none() || self.index != prev.index || self.name != prev.name {
+        if !self.identified() {
+            return;
+        }
+        if !prev.identified() || !seconds.is_finite() || seconds <= 0.0 {
+            self.rate_status = "baseline";
+            return;
+        }
+        if self.index != prev.index
+            || self.name != prev.name
+            || self.node != prev.node
+            || self.physical != prev.physical
+        {
+            self.rate_status = "changed";
             return;
         }
         self.rx_bps = rate(self.rx, prev.rx, seconds);
         self.tx_bps = rate(self.tx, prev.tx, seconds);
+        self.rate_status = match (self.rx_bps, self.tx_bps) {
+            (Some(_), Some(_)) => "ok",
+            (Some(_), None) => "tx_reset",
+            (None, Some(_)) => "rx_reset",
+            (None, None) => "counter_reset",
+        };
     }
 }
 
@@ -328,9 +396,50 @@ pub struct System {
 }
 
 impl System {
+    // Linux interface names are byte strings. One invalid UTF-8 name must
+    // not discard the other interfaces or turn a subtotal into a total.
+    fn read_network(
+        &mut self,
+        last: &Self,
+        seconds: f64,
+        root: &Path,
+        before: &BTreeMap<OsString, (u64, u64)>,
+        data: std::io::Result<Vec<u8>>,
+    ) {
+        let data = match data {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.errors
+                    .insert("/proc/net/dev".into(), format!("{:?}", err.kind()));
+                return;
+            }
+        };
+        let mut lines = data.split(|&b| b == b'\n');
+        let mut incomplete = !(lines.next().is_some_and(|s| s.contains(&b'|'))
+            && lines.next().is_some_and(|s| s.contains(&b'|')));
+        for line in lines.filter(|s| !s.is_empty()) {
+            let Some(mut net) = std::str::from_utf8(line).ok().and_then(Interface::parse) else {
+                incomplete = true;
+                continue;
+            };
+            net.identify(root, before);
+            if let Some(prev) = last.interfaces.get(&net.name) {
+                net.derive(prev, seconds);
+            }
+            self.interfaces.insert(net.name.clone(), net);
+        }
+        if incomplete {
+            self.errors
+                .insert("/proc/net/dev".into(), "InvalidData".into());
+        }
+    }
+
     pub fn sample(last: &Self, interval: Option<Duration>, page_size: u64) -> Self {
         let mut next = Self::default();
         let seconds = interval.map_or(0.0, |d| d.as_secs_f64());
+        let net_root = Path::new("/sys/class/net");
+        let before = net_nodes(net_root);
+        next.read_network(last, seconds, net_root, &before, fs::read("/proc/net/dev"));
         let mut read = |file: &str| match fs::read_to_string(file) {
             Ok(value) => Some(value),
             Err(e) => {
@@ -349,19 +458,6 @@ impl System {
                     disk.derive(prev, seconds);
                 }
                 next.disks.insert(disk.name.clone(), disk);
-            }
-        }
-        if let Some(data) = read("/proc/net/dev") {
-            for mut net in data.lines().skip(2).filter_map(Interface::parse) {
-                let base = Path::new("/sys/class/net").join(&net.name);
-                net.index = fs::read_to_string(base.join("ifindex"))
-                    .ok()
-                    .and_then(|s| s.trim().parse().ok());
-                net.physical = base.join("device").exists();
-                if let Some(prev) = last.interfaces.get(&net.name) {
-                    net.derive(prev, seconds);
-                }
-                next.interfaces.insert(net.name.clone(), net);
             }
         }
         for resource in ["cpu", "memory", "io"] {
@@ -545,18 +641,126 @@ mod tests {
     }
 
     #[test]
+    fn interface_decode_failure_keeps_other_rows_and_marks_the_snapshot_incomplete() {
+        let mut system = System::default();
+        let data = b"Inter-| Receive | Transmit\n face |bytes|bytes\n\
+                     good0: 100 0 0 0 0 0 0 0 200\n\
+                     bad\xff: 120 0 0 0 0 0 0 0 700\n\
+                     good1: 140 0 0 0 0 0 0 0 500\n";
+        system.read_network(
+            &System::default(),
+            1.0,
+            Path::new("/sys/class/net"),
+            &BTreeMap::new(),
+            Ok(data.to_vec()),
+        );
+        assert_eq!(system.errors["/proc/net/dev"], "InvalidData");
+        assert_eq!(system.interfaces.len(), 2);
+        assert_eq!(
+            (system.interfaces["good0"].rx, system.interfaces["good1"].tx),
+            (100, 500)
+        );
+    }
+
+    #[test]
+    fn interface_permission_errors_are_distinguishable_from_empty_counters() {
+        let mut system = System::default();
+        system.read_network(
+            &System::default(),
+            1.0,
+            Path::new("/sys/class/net"),
+            &BTreeMap::new(),
+            Err(std::io::ErrorKind::PermissionDenied.into()),
+        );
+        assert_eq!(system.errors["/proc/net/dev"], "PermissionDenied");
+    }
+
+    #[test]
+    fn interface_recreated_with_the_same_name_and_index_needs_a_fresh_baseline() {
+        let root = std::env::temp_dir().join(format!("insight-net-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("net0");
+        let create = || {
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("ifindex"), "7\n").unwrap();
+        };
+        let read = |nodes, rx| {
+            let mut link = Interface::parse(&format!("net0: {rx} 0 0 0 0 0 0 0 200")).unwrap();
+            link.identify(&root, nodes);
+            link
+        };
+        create();
+        let original = net_nodes(&root);
+        let first = read(&original, 20);
+        fs::rename(&path, root.join("previous")).unwrap();
+        create();
+        let during = read(&original, 60);
+        assert_eq!(during.rate_status, "changed");
+        assert_eq!(during.physical, None);
+        let replacement = net_nodes(&root);
+        let mut second = read(&replacement, 170);
+        assert_eq!(first.index, Some(7));
+        assert_eq!(first.index, second.index);
+        second.derive(&first, 1.0);
+        assert_eq!(second.rate_status, "changed");
+        assert_eq!((second.rx_bps, second.tx_bps), (None, None));
+        let mut third = read(&replacement, 190);
+        third.derive(&second, 1.0);
+        assert_eq!((third.rx_bps, third.tx_bps), (Some(20.0), Some(0.0)));
+        assert_eq!(third.rate_status, "ok");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interface_keeps_raw_counters_when_sysfs_identity_is_missing() {
+        let mut link = Interface::parse("net0: 100 0 0 0 0 0 0 0 200").unwrap();
+        link.identify(Path::new("/sys/class/net"), &BTreeMap::new());
+        assert_eq!((link.rx, link.tx), (100, 200));
+        assert_eq!((link.index, link.physical), (None, None));
+        assert_eq!(link.rate_status, "unknown_identity");
+    }
+
+    #[test]
+    fn interface_index_zero_does_not_identify_a_link() {
+        let mut before = Interface::parse("vpn0: 100 0 0 0 0 0 0 0 200").unwrap();
+        before.index = Some(0);
+        before.node = Some((1, 201));
+        before.physical = Some(false);
+        let mut after = before.clone();
+        after.derive(&before, 1.0);
+        assert_eq!((after.rx_bps, after.tx_bps), (None, None));
+    }
+
+    #[test]
+    fn interface_type_change_must_break_the_rate_window() {
+        let mut before = Interface::parse("net0: 100 0 0 0 0 0 0 0 200").unwrap();
+        before.index = Some(7);
+        before.node = Some((1, 201));
+        before.physical = Some(false);
+        let mut after = before.clone();
+        after.physical = Some(true);
+        after.tx = 5_200;
+        after.derive(&before, 1.0);
+        assert_eq!((after.rx_bps, after.tx_bps), (None, None));
+    }
+
+    #[test]
     fn interface_reset_and_replacement_invalidate_rates() {
         let mut before = Interface::parse("vpn0: 100 0 0 0 0 0 0 0 200 1 0").unwrap();
         before.index = Some(7);
+        before.node = Some((1, 201));
+        before.physical = Some(false);
         let mut after = before.clone();
         after.tx = 300;
         after.rx = 2;
         after.derive(&before, 2.0);
         assert_eq!((after.rx_bps, after.tx_bps), (None, Some(50.0)));
+        assert_eq!(after.rate_status, "rx_reset");
         let mut replacement = before.clone();
         replacement.index = Some(8);
         replacement.derive(&before, 1.0);
         assert!(replacement.tx_bps.is_none());
+        assert_eq!(replacement.rate_status, "changed");
     }
 
     #[test]
