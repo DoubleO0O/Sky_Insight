@@ -67,13 +67,13 @@ def item_cpu(item, cores, normalized):
 
 
 def sort_key(item, field, descending):
-    value = item.get(field)
+    value = task_name(item) if field == "name" else item.get(field)
     missing = value is None
     if isinstance(value, str):
         value = value.casefold()
     elif not missing and descending:
         value = -value
-    return missing, value, item["pid"]
+    return missing, value
 
 
 class ProcessTable:
@@ -208,12 +208,19 @@ class ProcessTable:
         pruned = self.trim_retired()
         records = {**self._retired, **self.live}
         visible = {k: v for k, v in records.items() if self.matches(v)}
-        sorted_keys = sorted(visible, key=lambda k: sort_key(visible[k], self.sort, self.descending))
+
+        def rank(row):
+            return sort_key(row, self.sort, self.descending)
+
+        sorted_keys = sorted(visible, key=lambda k: (rank(visible[k]), visible[k]["pid"]))
         sorted_keys.sort(key=lambda k: k not in self.pins)
         if self.view != "tasks":
             from groups import application_rows, tree_rows
-            assemble = application_rows if self.view == "apps" else tree_rows
-            rendered = assemble(visible, sorted_keys, self.collapsed)
+            if self.view == "apps":
+                header_rank = rank if self.sort in ("cpu", "threads", "name") else None
+                rendered = application_rows(visible, sorted_keys, self.collapsed, rank=header_rank, pins=self.pins)
+            else:
+                rendered = tree_rows(visible, sorted_keys, self.collapsed)
             visible = dict(rendered)
             sorted_keys = list(visible)
             if not self.query:
@@ -237,6 +244,10 @@ class ProcessTable:
                 order.insert(min(anchor, len(order)), self.locked)
         self.order = order
         self.rows = [visible[k] for k in order]
+        if self.view != "tasks" and (self.hold_order or self.locked):
+            from groups import show_displaced_parents
+
+            show_displaced_parents(self.rows, self.view)
 
     def select(self, index):
         if index is None or not 0 <= index < len(self.order):
@@ -267,15 +278,19 @@ class ProcessTable:
                     "不合计 RSS", str(row["threads"]), str(row["uid"]), "—", "—", "—")
         state = "已退出" if row.get("exited") else STATES.get(row["state"], row["state"])
         prefix = ("★  " if key in self.pins else "") + ("◆  " if key == self.locked else "")
+        name = task_name(row)
         if self.view != "tasks":
             prefix = "    " * min(8, row.get("depth", 0)) + prefix
+            if hint := row.get("parent_hint"):
+                name += "  ·  " + hint
+                prefix += "↪  "
             if row.get("expandable"):
                 prefix += "▸  " if key in self.collapsed else "▾  "
             elif row.get("unattributed") and not row.get("exited"):
                 prefix += "归属未知 · "
             elif row.get("depth"):
                 prefix += "└  "
-        return (prefix + task_name(row), str(row["pid"]), state,
+        return (prefix + name, str(row["pid"]), state,
                 cpu,
                 size(row["rss"], self.binary), str(row["threads"]),
                 str(row["uid"]) if row["uid"] is not None else "—",

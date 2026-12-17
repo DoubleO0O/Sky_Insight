@@ -19,6 +19,86 @@ def build(processes):
 
 
 class GroupTests(unittest.TestCase):
+    def test_rank_applications_by_visible_totals_not_the_largest_single_process(self):
+        model = ProcessTable()
+        a, b = group_record(11, 60), group_record(12, 60)
+        other = group_record(33, 90, scope=SCOPE.replace("Draw", "Audio"))
+        unknown = group_record(22, 100, scope=None)
+        model.accept(frame(1, a, b, other, unknown))
+        model.set_view("apps")
+        self.assertEqual([r["cpu"] for r in model.rows], [120, 60, 60, 100, 90, 90])
+        model.expand_or_collapse(0)
+        self.assertEqual([r["cpu"] for r in model.rows], [120, 100, 90, 90])
+        model.query = "pid:12"
+        model.rebuild()
+        self.assertEqual((model.rows[0]["members"], model.rows[0]["cpu"]), (1, 60))
+
+    def test_incomplete_application_cpu_follows_zero_and_pin_keeps_its_group(self):
+        model = ProcessTable()
+        model.accept(
+            frame(1, group_record(2, 90), group_record(3, None), group_record(4, 0, scope=None))
+        )
+        model.set_view("apps")
+        self.assertEqual(model.order[0], ("session", 4, 10))
+        self.assertIsNone(model.rows[1]["cpu"])
+        model.select(model.order.index(("session", 3, 10)))
+        model.toggle_pin()
+        self.assertTrue(model.rows[0]["group"])
+        self.assertEqual([r["pid"] for r in model.rows[1:]], [3, 2, 4])
+        model.expand_or_collapse(0)
+        self.assertEqual(len(model.rows), 2)
+        self.assertTrue(model.rows[0]["group"])
+
+    def test_thread_and_name_sort_use_the_header_even_when_members_sort_differently(self):
+        model = ProcessTable()
+        a = dict(group_record(2), threads=4, name="a")
+        b = dict(group_record(3), threads=4, name="b")
+        other = dict(group_record(4, scope=SCOPE.replace("Draw", "Audio")), threads=7, name="c")
+        model.accept(frame(1, a, b, other))
+        model.sort = "threads"
+        model.set_view("apps")
+        self.assertEqual([r["threads"] for r in model.rows], [8, 4, 4, 7, 7])
+        model.sort = "name"
+        model.descending = False
+        model.rebuild()
+        self.assertEqual(
+            [r["name"] for r in model.rows],
+            ["org.example.Audio", "c", "org.example.Draw", "a", "b"],
+        )
+
+    def test_locked_member_is_not_displayed_as_a_child_of_a_different_application(self):
+        model = ProcessTable()
+        other = SCOPE.replace("Draw", "Audio")
+        model.accept(frame(1, group_record(2, 60), group_record(3, 15, scope=other)))
+        model.set_view("apps")
+        model.select(1)
+        model.toggle_lock()
+        model.accept(frame(2, group_record(2, 10), group_record(3, 90, scope=other)))
+        self.assertEqual(model.order[1], ("session", 2, 10))
+        self.assertEqual(model.rows[0]["name"], "org.example.Audio")
+        self.assertIn("org.example.Draw", model.fields(1)[0])
+        self.assertNotIn("└", model.fields(1)[0])
+        self.assertEqual(model.selection()["pid"], 2)
+        model.toggle_lock()
+        model.rebuild()
+        self.assertEqual(model.order[-1], ("session", 2, 10))
+        self.assertIn("└", model.fields(3)[0])
+
+    def test_child_appended_during_order_pause_identifies_its_actual_parent(self):
+        model = ProcessTable()
+        initial = [group_record(2, 80), group_record(3, 40)]
+        model.accept(frame(1, *initial))
+        model.set_view("tree")
+        model.hold_order = True
+        model.accept(frame(2, *initial, group_record(4, 100, parent=2)))
+        self.assertEqual([r["pid"] for r in model.rows], [2, 3, 4])
+        self.assertIn("父 PID 2", model.fields(2)[0])
+        self.assertNotIn("└", model.fields(2)[0])
+        model.hold_order = False
+        model.rebuild()
+        self.assertEqual([r["pid"] for r in model.rows], [2, 4, 3])
+        self.assertIn("└", model.fields(1)[0])
+
     def test_unknown_origin_is_not_a_name_based_application(self):
         records = build([group_record(2, scope=None), group_record(3, scope=None)])
         out = application_rows(records, list(records), set())

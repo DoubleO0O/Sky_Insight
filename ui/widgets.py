@@ -102,6 +102,8 @@ class Slot(GObject.Object):
         text = self.text[index] if index < len(self.text) else ""
         if widget.get_text() != text:
             widget.set_text(text)
+            if index == 0:
+                widget.set_tooltip_text(text or None)
         if self.retired:
             widget.add_css_class("retired")
         else:

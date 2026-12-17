@@ -219,6 +219,8 @@ class Monitor(Gtk.Application):
         self.sort_label = label("排序", "muted")
         tools.append(self.sort_label)
         self.sort = Gtk.DropDown.new_from_strings(["CPU 占用", "常驻内存", "PID", "进程名称", "线程数", "启动时间"])
+        if not self.emergency:
+            self.sort.set_tooltip_text("应用按可见成员的 CPU 合计、线程总数或应用名排序。常驻内存、PID 和启动时间取组内排在首位的进程。")
         self.sort.connect("notify::selected", self.sort_changed)
         tools.append(self.sort)
         self.content.append(tools)
