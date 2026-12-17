@@ -1,16 +1,15 @@
 """Drive a real GTK window with XTest, only inside a dedicated test display."""
 import os
-from pathlib import Path
 import secrets
 import subprocess
 import sys
-import time
 import traceback
+from pathlib import Path
 
 if os.environ.get("SKY_INSIGHT_TEST_DISPLAY") != os.environ.get("DISPLAY") or not os.environ.get("DISPLAY"):
     raise SystemExit("Set SKY_INSIGHT_TEST_DISPLAY to a dedicated, isolated X11 DISPLAY first")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-from main import Monitor, GLib
+from main import GLib, Monitor
 
 probe = "si" + secrets.token_hex(5)
 child = subprocess.Popen([sys.executable, "-c", """
@@ -108,6 +107,36 @@ def steps():
     check(step > frozen and app.table.frame["sequence"] == step, "manual step paints one frame")
     key("ctrl+p")
     yield 200
+    if os.getpid() == 1 and os.geteuid() != 0:
+        app.controls.request("terminate")
+        yield 200
+        stale = app.controls.pending
+        check(stale is not None, "action opens for the tracked instance")
+        if emergency:
+            app.freeze.set_active(True)
+        else:
+            app.open_page("history")
+        yield 250
+        check(app.controls.pending is None and stale.fd is None and child.poll() is None,
+              "leaving the live list revokes the pending confirmation")
+        if emergency:
+            app.freeze.set_active(False)
+        else:
+            app.open_page("tasks")
+        yield 250
+        app.controls.request("pause")
+        yield 200
+        stale = app.controls.pending
+        check(stale is not None, "fresh confirmation requires a new request")
+        app.search.set_text("pid:0")
+        yield 400
+        check(not app.table.rows and app.controls.pending is None and stale.fd is None
+              and child.poll() is None, "filtering the target out also releases its handle")
+        app.search.set_text(probe)
+        yield 350
+        app.pick_first()
+        yield 150
+        xdo("search", "--onlyvisible", "--name", "Sky Insight", "windowfocus", "--sync")
     if emergency:
         key("ctrl+e")
         yield 350
@@ -156,8 +185,8 @@ def steps():
         for page in range(1, 5):
             app.devices.tabs.set_selected(page)
             yield 200
-            check(app.devices.groups.layout is not None, "device tab %d renders" % page)
-            snapshot("devices-%d" % page)
+            check(app.devices.groups.layout is not None, f"device tab {page} renders")
+            snapshot(f"devices-{page}")
         app.devices.mode.set_selected(3)
         yield 250
         check(app.probe.mode == "off" and not app.probe.snapshot().get("cards"), "GPU disable discards previous values")
@@ -173,7 +202,7 @@ def advance():
     try:
         delay = next(sequence)
         GLib.timeout_add(delay, advance)
-    except Exception:
+    except Exception:  # noqa: BLE001 - propagate GTK callback failures to the test driver.
         failed.append(traceback.format_exc())
         if app.window:
             app.window.close()

@@ -1,9 +1,8 @@
 """Only live view actions enter this controller. History has no action route."""
 from threading import Thread
 
-from gi.repository import Gio, GLib, Gtk
-
 from actions import ACTIONS, PendingAction, Refused, Target, reason
+from gi.repository import Gio, GLib, Gtk
 from widgets import box, button, label
 
 
@@ -58,28 +57,36 @@ class ProcessControls:
         self.popover.popdown()
         self.request("nice")
 
-    def update(self):
+    def live_target(self):
         app, table = self.monitor, self.monitor.table
-        row = table.selection()
-        eligible = (row is not None and not row.get("exited") and table.selected in table.order
-                    and app.current_page == "tasks" and row["state"] not in ("Z", "X", "x") and not table.frozen
-                    and app.samples_current()
-                    and not self.working and self.pending is None)
-        self.menu.set_sensitive(bool(eligible))
+        row = table.live.get(table.selected)
+        if (app.window is None or app.current_page != "tasks" or app.transferring
+                or table.frozen or row is None or table.selected not in table.order
+                or row["state"] in ("Z", "X", "x") or row["uid"] is None
+                or not app.samples_current()):
+            return None
+        return Target.from_row(table.frame, row)
+
+    def update(self):
+        current = self.live_target()
+        if self.pending is not None and self.pending.target != current:
+            self.close()
+            if self.monitor.window:
+                self.monitor.notice("实时选择已变化，已取消操作。请重新核对目标。")
+        self.menu.set_sensitive(current is not None and not self.working and self.pending is None)
 
     def request(self, action):
         app, table = self.monitor, self.monitor.table
         if not self.menu.get_sensitive() or self.pending is not None:
             return
         try:
-            row = table.selection()
-            if (app.current_page != "tasks" or table.frozen or row is None
-                    or table.selected not in table.live or not app.samples_current()):
+            target = self.live_target()
+            if target is None:
                 raise Refused("仅可在实时列表中操作当前进程")
-            target = Target.from_row(table.frame, row)
             protected = (app.feed.child.pid,)
             if action == "nice":
                 from priority import PendingNice
+                row = table.live[table.selected]
                 if self.nice_for != (table.selected, row.get("nice")):
                     raise Refused("选中实例或 Nice 已经改变，请重新打开管理菜单")
                 value = self.nice.get_value_as_int()
@@ -96,6 +103,8 @@ class ProcessControls:
             app.notice(reason(exc))
             return
         self.update()
+        if self.pending is None:
+            return
         info = (f"{target.name}    PID {target.pid}    UID {target.uid}\n"
                 f"启动标识 {target.start} ticks    ·    仅此实例\n\n{hint}\n"
                 "进程可能包含未保存的内容。确认在 30 秒后失效。")
@@ -115,8 +124,11 @@ class ProcessControls:
             choice = dialog.choose_finish(result)
         except GLib.Error:
             choice = 0
-        if choice != 1 or self.monitor.window is None or not self.monitor.samples_current():
+        # The alert can finish before a queued UI refresh cancels it.
+        if choice != 1 or pending.target != self.live_target():
             pending.close()
+            if choice == 1 and self.monitor.window:
+                self.monitor.notice("确认时实时选择已变化，未执行操作。")
             self.update()
             return
         self.working = True

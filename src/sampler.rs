@@ -158,6 +158,40 @@ pub fn read_process(root: &Path, page_size: u64, with_io: bool) -> io::Result<Pr
     Ok(entry)
 }
 
+// Field 22 of /proc/PID/stat truncates CLOCK_BOOTTIME to USER_HZ ticks.
+// Before that tick ends, even a matching PID, start, owner and name could
+// describe a successor. Never expose the first read of such a task.
+fn birth_wait_ms(start: u64, now_ms: u64, hz: u64) -> u64 {
+    let end = start.saturating_add(1).saturating_mul(1000).div_ceil(hz);
+    end.saturating_sub(now_ms).min(1000_u64.div_ceil(hz))
+}
+
+fn reread_new_tasks(
+    tasks: &mut Vec<Process>,
+    first_tick: u64,
+    second_tick: u64,
+    mut read: impl FnMut(u32) -> io::Result<Process>,
+) -> usize {
+    let mut missed = 0;
+    tasks.retain_mut(|task| {
+        if task.start < first_tick {
+            return true;
+        }
+        match read(task.pid) {
+            Ok(current) if current.pid == task.pid && current.start < second_tick => {
+                *task = current;
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            _ => {
+                missed += 1;
+                false
+            }
+        }
+    });
+    missed
+}
+
 impl Sampler {
     pub fn new() -> io::Result<Self> {
         let (hz, page_size) = system_scale()?;
@@ -224,6 +258,8 @@ impl Sampler {
             self.desktop = crate::gallery::Installation::detect();
         }
         let mut processes = Vec::with_capacity(self.previous.len());
+        let mut latest_start = 0;
+        let first_tick = elapsed_ms.saturating_mul(self.hz) / 1000;
         for item in fs::read_dir("/proc")? {
             let Ok(entry) = item else {
                 unreadable += 1;
@@ -233,19 +269,39 @@ impl Sampler {
                 continue;
             };
             match read_process(&entry.path(), self.page_size, self.system.is_some()) {
-                Ok(mut p) if p.pid == pid => {
-                    if let (Some(old), Some(dt)) = (self.previous.get(&pid), window) {
-                        p.cpu = p.rate(old, dt.as_secs_f64(), self.hz);
-                        if p.start == old.start
-                            && let (Some(current), Some(before)) = (p.io, old.io)
-                        {
-                            p.io_rates = Some(current.since(before, dt.as_secs_f64()));
-                        }
-                    }
+                Ok(p) if p.pid == pid => {
+                    latest_start = latest_start.max(p.start);
                     processes.push(p);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 _ => unreadable += 1,
+            }
+        }
+        if latest_start >= first_tick {
+            // One shared wait on the collector thread, at most one tick.
+            // The second cutoff must precede reopening any proc directory.
+            let mut at = boottime_ms()?;
+            let delay = birth_wait_ms(latest_start, at, self.hz);
+            if delay > 0 {
+                std::thread::sleep(Duration::from_millis(delay));
+                at = boottime_ms()?;
+            }
+            let second_tick = at.saturating_mul(self.hz) / 1000;
+            unreadable += reread_new_tasks(&mut processes, first_tick, second_tick, |pid| {
+                let path = format!("/proc/{pid}");
+                read_process(Path::new(&path), self.page_size, self.system.is_some())
+            });
+        }
+        if let Some(dt) = window {
+            for p in &mut processes {
+                if let Some(old) = self.previous.get(&p.pid) {
+                    p.cpu = p.rate(old, dt.as_secs_f64(), self.hz);
+                    if p.start == old.start
+                        && let (Some(current), Some(before)) = (p.io, old.io)
+                    {
+                        p.io_rates = Some(current.since(before, dt.as_secs_f64()));
+                    }
+                }
             }
         }
         if let Some(installation) = &self.desktop {
@@ -283,6 +339,50 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_shared_wait_is_bounded_even_for_a_future_start() {
+        assert_eq!(birth_wait_ms(12, 129, 100), 1);
+        assert_eq!(birth_wait_ms(12, 130, 100), 0);
+        assert_eq!(birth_wait_ms(12, 135, 100), 0);
+        assert_eq!(birth_wait_ms(12, 120, 100), 10);
+        assert_eq!(birth_wait_ms(u64::MAX, 120, 100), 10);
+        assert_eq!(birth_wait_ms(12, 49, 250), 3);
+    }
+
+    fn task(pid: u32, start: u64) -> Process {
+        let line = format!("{pid} (same) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 0 1 0 {start} 32 4");
+        Process::parse(&line, 4096).unwrap()
+    }
+
+    #[test]
+    fn same_tick_replacement_only_exposes_the_fresh_record() {
+        let mut rows = vec![task(40, 7), task(41, 8)];
+        let skipped = reread_new_tasks(&mut rows, 8, 9, |pid| {
+            assert_eq!(pid, 41);
+            let mut replacement = task(pid, 8);
+            replacement.threads = 17;
+            replacement.uid = Some(3000);
+            Ok(replacement)
+        });
+        assert_eq!(skipped, 0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1].threads, rows[1].uid), (17, Some(3000)));
+        assert_eq!(rows[0].threads, 1);
+    }
+
+    #[test]
+    fn disappeared_or_still_ambiguous_tasks_never_get_an_actionable_row() {
+        let mut rows = vec![task(12, 8), task(13, 8), task(14, 8), task(15, 8)];
+        let skipped = reread_new_tasks(&mut rows, 8, 9, |pid| match pid {
+            12 => Err(io::ErrorKind::NotFound.into()),
+            13 => Err(io::ErrorKind::PermissionDenied.into()),
+            14 => Ok(task(92, 8)),
+            _ => Ok(task(pid, 9)),
+        });
+        assert!(rows.is_empty());
+        assert_eq!(skipped, 3);
+    }
 
     #[test]
     fn missing_cpu_ticks_do_not_look_like_a_measured_percentage() {
