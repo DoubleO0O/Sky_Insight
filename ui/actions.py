@@ -1,10 +1,11 @@
 """Fail-closed, single-process Linux actions. No numeric-PID signal fallback."""
-from dataclasses import dataclass
+
 import os
-from pathlib import Path
 import select
 import signal
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
 ACTIONS = {
     "interrupt": ("请求退出", signal.SIGINT, "发送 SIGINT。程序可处理或忽略请求，也可能立即退出。"),
@@ -75,10 +76,23 @@ def check_deadline(created):
         raise Refused("确认已过期，请重新选择")
 
 
+def fd_pid(info):
+    # The kernel renders Pid in the namespace of this procfs mount. An
+    # invisible task has Pid 0 and a reaped task has Pid -1.
+    values = [line[4:].strip() for line in info.splitlines() if line.startswith("Pid:")]
+    if len(values) != 1 or not values[0].isascii() or not values[0].isdecimal():
+        raise Refused("无法验证进程句柄")
+    if len(values[0]) > 10 or not 0 < int(values[0]) <= 2**31 - 1:
+        raise Refused("进程句柄已失效或在当前列表中不可见")
+    return int(values[0])
+
+
 def verify_instance(target, fd, created):
     if fd is None or exited(fd):
         raise Refused("进程已退出或操作已取消")
     check_deadline(created)
+    if fd_pid(Path(f"/proc/self/fdinfo/{fd}").read_text()) != target.pid:
+        raise Refused("进程句柄与列表中的实例不一致，未执行")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     start, uid, name, state, _ = read_identity(target.pid)
     if (boot, start, uid, name) != (target.boot, target.start, target.uid, target.name):
@@ -102,6 +116,8 @@ class Pinned:
             raise Refused("系统或监控进程受保护")
         if target.uid != os.geteuid() or os.geteuid() == 0:
             raise Refused("只允许普通用户操作自己的进程")
+        if os.readlink("/proc/self") != str(os.getpid()):
+            raise Refused("进程列表与当前 PID 编号空间不一致，只能查看")
         try:
             if target.pid in own_ancestors():
                 raise Refused("启动本程序的进程受保护")

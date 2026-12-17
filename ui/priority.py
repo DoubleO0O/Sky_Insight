@@ -47,19 +47,10 @@ def check_scope(target, old):
         raise Refused("Nice 已发生变化，请刷新后重新确认")
 
 
-def fd_pid(info):
-    values = [line.split(":", 1)[1].strip() for line in info.splitlines() if line.startswith("Pid:")]
-    if len(values) != 1 or not values[0].isdecimal() or int(values[0]) <= 0:
-        raise Refused("无法验证进程句柄")
-    return int(values[0])
-
-
 def verify_request(target, old, value, fd, created):
     validate(old, value)
     if target.pid <= 1 or target.pid in own_ancestors() or os.geteuid() == 0:
         raise Refused("系统或监控进程受保护")
-    if fd_pid(Path(f"/proc/self/fdinfo/{fd}").read_text()) != target.pid:
-        raise Refused("进程句柄与目标不一致")
     if verify_instance(target, fd, created) not in ("R", "S"):
         raise Refused("仅支持运行或可中断睡眠中的进程")
     check_scope(target, old)
@@ -106,7 +97,11 @@ class PendingNice(Pinned):
             try:
                 result = subprocess.run(
                     [sys.executable, "-IB", str(Path(__file__).resolve())],
-                    input=json.dumps(request).encode(), pass_fds=(self.fd,), capture_output=True, timeout=3,
+                    input=json.dumps(request).encode(),
+                    pass_fds=(self.fd,),
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
                 )
             except subprocess.TimeoutExpired:
                 return "优先级调整未及时返回，请先刷新核对结果"

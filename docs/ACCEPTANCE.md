@@ -15,6 +15,17 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 隔离的进程操作检查
+
+在允许创建非特权用户及 PID 命名空间的 Linux 测试环境中，以普通用户执行以下命令。需要 util-linux 的 `unshare`。末尾加 `--installed` 可检查已安装的程序。
+
+```sh
+SKY_TEST_SESSION=isolated unshare --user --map-current-user --pid --fork --mount-proc \
+    python3 -IBu tests/pid_namespaces.py
+```
+
+外层启动两个同名测试进程，核对句柄后取消操作。内层保留外层的进程列表，再启动两个同名进程。此时两个不同实例在各自的命名空间内都叫 PID 3。预期在打开管理句柄前拒绝发送信号和调整 Nice。测试拦截实际信号与优先级修改，最后四个进程都应自行退出。不支持命名空间时需另找独立来宾验证。
+
 ## 可复建的候选
 
 仅从干净提交制作候选。先在联网开发环境中取齐锁定依赖，再将产出的 PKGBUILD、两份 tar、candidate.txt 和 SHA256SUMS 放到独立构建来宾。打包版本中的修订计数和短哈希标识来源。不要直接在源树运行模板 PKGBUILD。
