@@ -5,6 +5,18 @@ import sys
 from functools import cached_property
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+VERSION = (HERE / "package-version").read_text().strip() if (HERE / "package-version").is_file() else "0.1.0"
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--version"]:
+        print(f"Sky Insight {VERSION}")
+        raise SystemExit(0)
+    if sys.argv[1:] not in (["-h"], ["--help"]):
+        from session_user import require_session_user
+
+        require_session_user()
+
 # Session commands also work on a minimal desktop without a display server.
 if __name__ == "__main__" and sys.argv[1:] == ["--login"]:
     from resident import main as login_main
@@ -25,9 +37,6 @@ from feed import Feed, boot_ms, fresh
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from model import RETIRED_LIMIT, SORTS, ProcessTable, cpu_caption, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
-
-HERE = Path(__file__).resolve().parent
-VERSION = (HERE / "package-version").read_text().strip() if (HERE / "package-version").is_file() else "0.1.0"
 
 
 class Monitor(Gtk.Application):

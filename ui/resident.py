@@ -5,6 +5,11 @@ import sys
 from pathlib import Path
 from threading import Thread
 
+if __name__ == "__main__":
+    from session_user import require_session_user
+
+    require_session_user()
+
 from background import ACTION, APP
 from feed import Feed, fresh
 from gi.repository import Gio, GLib

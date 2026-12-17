@@ -15,6 +15,8 @@ cargo build --release --locked
 python3 -B ui/main.py
 ```
 
+请勿通过 `sudo` 启动窗口或后台记录。程序会在接入桌面会话前拒绝管理员身份以及实际、有效和保存的用户身份不一致的启动请求。查询 `sky-insight --version` 无需桌面会话。
+
 如使用外部 Cargo 目标目录，开发环境可设置 `SKY_INSIGHT_ENGINE` 为其中 `release/sky-insight-engine` 的绝对路径。
 
 ## 总览和历史
