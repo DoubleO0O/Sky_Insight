@@ -32,6 +32,12 @@ headerbar { background: @surface; color: @text; border-bottom: 1px solid @line; 
 .insight button:disabled { opacity: 0.45; }
 .insight button:focus-visible, .insight searchentry:focus-within { outline: 2px solid @accent; outline-offset: 1px; }
 .insight columnview, .insight listview { background-color: @surface; color: @text; }
+.insight listview.pick-list > row { background: @surface; color: @text; }
+.insight listview.pick-list > row:hover { background: alpha(@accent, 0.06); }
+.insight listview.pick-list > row:selected {
+  background: @tint; color: @text; box-shadow: inset 3px 0 @accent;
+}
+.insight listview.pick-list > row:focus-visible { outline: 2px solid @accent; outline-offset: -2px; }
 .insight columnview > header, .insight columnview > header > button:not(.titlebutton):not(.flat) {
   background: @surface; color: @muted; font-size: 12px; font-weight: 650;
   border: none; box-shadow: none; border-radius: 0; padding: 3px 6px;

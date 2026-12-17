@@ -40,6 +40,7 @@ class PickList:
         factory.connect("setup", self.setup)
         factory.connect("bind", self.bind)
         self.view = Gtk.ListView(model=self.selection, factory=factory)
+        self.view.add_css_class("pick-list")
         self.widget = Gtk.ScrolledWindow(child=self.view, vexpand=True, hexpand=True)
         self.widget.add_css_class("surface")
         self.widget.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)

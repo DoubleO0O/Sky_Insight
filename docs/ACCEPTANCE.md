@@ -15,6 +15,10 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/test_gallery_catalogue.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、组件选择与安装状态、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 列表选中项的可读性
+
+在专用的 1 倍缩放测试桌面中，安装 Pillow，用 `tests/gtk_selection.py` 检查浅色、深色下的选中行。分别在列表内和把键盘焦点移到刷新按钮后取样，要求文字与实际行底色的对比度至少为 4.5 比 1。选中行的侧边标记和键盘焦点框应能区分。X11 需要 xdotool、独立显示与空的证据目录，已安装包模式使用无头 Wayland、grim 和专用工作目录。脚本会保存桌面截图，请仅在隔离测试会话运行。
+
 ### 隔离的进程操作检查
 
 在允许创建非特权用户及 PID 命名空间的 Linux 测试环境中，以普通用户执行以下命令。需要 util-linux 的 `unshare`。末尾加 `--installed` 可检查已安装的程序。
