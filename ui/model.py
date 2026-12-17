@@ -41,6 +41,8 @@ def cpu_caption(frame):
             return "CPU 计时异常，本次读数已略过"
         if frame.get("suspended_ms"):
             return "休眠后重新建立基线"
+        if frame.get("window_ms") is not None and frame.get("window_cores", 0) is None:
+            return "逻辑 CPU 已变化，正在重新建立基线"
         return "等待下一次有效采样" if frame.get("window_ms") is not None else "正在建立基线"
     return f"{len(frame['cores'])} 逻辑 CPU  ·  I/O 等待 {percent(cpu.get('iowait'))}"
 
@@ -257,10 +259,11 @@ class ProcessTable:
 
     def fields(self, i):
         row, key = self.rows[i], self.order[i]
+        cpu = percent(item_cpu(row, self.frame.get("window_cores"), self.normalized))
         if row.get("group"):
             mark = "▸  " if key in self.collapsed else "▾  "
             return (mark + row["name"], "—", f"{row['members']} 个进程",
-                    percent(item_cpu(row, len(self.frame["cores"]), self.normalized)),
+                    cpu,
                     "不合计 RSS", str(row["threads"]), str(row["uid"]), "—", "—", "—")
         state = "已退出" if row.get("exited") else STATES.get(row["state"], row["state"])
         prefix = ("★  " if key in self.pins else "") + ("◆  " if key == self.locked else "")
@@ -273,7 +276,7 @@ class ProcessTable:
             elif row.get("depth"):
                 prefix += "└  "
         return (prefix + task_name(row), str(row["pid"]), state,
-                percent(item_cpu(row, len(self.frame["cores"]), self.normalized)),
+                cpu,
                 size(row["rss"], self.binary), str(row["threads"]),
                 str(row["uid"]) if row["uid"] is not None else "—",
                 str(row["parent"]), str(row["nice"]), size(row["virtual_bytes"], self.binary))

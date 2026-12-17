@@ -19,6 +19,8 @@ pub struct Frame {
     pub elapsed_ms: u64,
     pub suspended_ms: Option<u64>,
     pub window_ms: Option<u64>,
+    /// Denominator for whole-machine process rates, only across a stable CPU set.
+    pub window_cores: Option<usize>,
     pub scan_us: u64,
     pub ticks_per_second: u64,
     pub cpu: Option<CpuUsage>,
@@ -83,8 +85,14 @@ fn read_cpus() -> io::Result<BTreeMap<String, Cpu>> {
     Ok(all)
 }
 
-fn same_topology(now: &BTreeMap<String, Cpu>, prev: &BTreeMap<String, Cpu>) -> bool {
-    now.keys().eq(prev.keys())
+fn window_cores(now: &BTreeMap<String, Cpu>, prev: &BTreeMap<String, Cpu>) -> Option<usize> {
+    // A replacement can change the set without changing its size. The "cpu"
+    // entry holds the aggregate counters and is not itself a logical CPU.
+    if now.len() > 1 && now.keys().eq(prev.keys()) {
+        Some(now.len() - 1)
+    } else {
+        None
+    }
 }
 
 fn cpu_usage(
@@ -92,16 +100,10 @@ fn cpu_usage(
     current: &BTreeMap<String, Cpu>,
     previous: &BTreeMap<String, Cpu>,
     window: Option<Duration>,
+    capacity: Option<usize>,
     hz: u64,
 ) -> Option<CpuUsage> {
-    let count = if key == "cpu" {
-        if !same_topology(current, previous) {
-            return None;
-        }
-        current.len().checked_sub(1)?
-    } else {
-        1
-    };
+    let count = if key == "cpu" { capacity? } else { 1 };
     let expected = window?.as_secs_f64() * hz as f64 * count as f64;
     current.get(key)?.since(*previous.get(key)?, expected)
 }
@@ -201,7 +203,8 @@ impl Sampler {
             self.cpus.clear();
         }
         let current = read_cpus()?;
-        let usage = |key: &str| cpu_usage(key, &current, &self.cpus, window, self.hz);
+        let window_cores = window.and_then(|_| window_cores(&current, &self.cpus));
+        let usage = |key: &str| cpu_usage(key, &current, &self.cpus, window, window_cores, self.hz);
         let cpu = usage("cpu");
         let cores = current
             .keys()
@@ -262,6 +265,7 @@ impl Sampler {
             elapsed_ms,
             suspended_ms,
             window_ms: window.map(|d| d.as_millis() as u64),
+            window_cores,
             scan_us: now.elapsed().as_micros() as u64,
             ticks_per_second: self.hz,
             cpu,
@@ -289,15 +293,19 @@ mod tests {
             current.insert(key.to_owned(), Cpu([ticks, 0, 0, 0, 0, 0, 0, 0]));
         }
         let window = Some(Duration::from_secs(1));
-        let read = |key| cpu_usage(key, &current, &previous, window, 100).unwrap();
+        let capacity = window_cores(&current, &previous);
+        assert_eq!(capacity, Some(2));
+        let read = |key| cpu_usage(key, &current, &previous, window, capacity, 100).unwrap();
         let total = read("cpu");
         assert_eq!((total.elapsed_ticks, total.expected_ticks), (140, 200.0));
         assert!(total.busy.is_none() && total.iowait.is_none());
         assert_eq!(read("cpu0").busy, Some(100.0));
         assert!(read("cpu1").busy.is_none());
-        assert!(cpu_usage("cpu", &current, &previous, None, 100).is_none());
+        assert!(cpu_usage("cpu", &current, &previous, None, capacity, 100).is_none());
         previous.remove("cpu1");
-        assert!(cpu_usage("cpu", &current, &previous, window, 100).is_none());
+        let capacity = window_cores(&current, &previous);
+        assert!(capacity.is_none());
+        assert!(cpu_usage("cpu", &current, &previous, window, capacity, 100).is_none());
     }
 
     #[test]
@@ -316,6 +324,7 @@ mod tests {
         sampler.last = Some((Instant::now(), before.elapsed_ms.saturating_sub(60_000)));
         let frame = sampler.sample().unwrap();
         assert!(frame.suspended_ms.is_some());
+        assert!(frame.window_cores.is_none());
         assert!(frame.window_ms.is_none() && frame.cpu.is_none());
         assert!(frame.cores.values().all(Option::is_none));
         assert!(
@@ -361,9 +370,29 @@ mod tests {
 
     #[test]
     fn hotplug_invalidates_the_aggregate_window() {
-        let first = BTreeMap::from([("cpu0".to_string(), Cpu([2; 8]))]);
-        let second = BTreeMap::from([("cpu1".to_string(), Cpu([4; 8]))]);
-        assert!(!same_topology(&first, &second));
+        let map = |id: &str| {
+            BTreeMap::from([
+                ("cpu".to_string(), Cpu([2; 8])),
+                (id.to_string(), Cpu([2; 8])),
+            ])
+        };
+        let first = map("cpu0");
+        let second = map("cpu1");
+        assert_eq!(window_cores(&first, &first), Some(1));
+        assert_eq!(window_cores(&first, &second), None);
+        assert_eq!(window_cores(&second, &first), None);
+    }
+
+    #[test]
+    fn changed_cpu_membership_only_invalidates_one_aggregate_interval() {
+        let mut s = Sampler::new().unwrap().lean();
+        let initial = s.sample().unwrap();
+        assert_eq!(initial.window_cores, None);
+        s.cpus.insert("cpu-test".into(), Cpu([0; 8]));
+        let changed = s.sample().unwrap();
+        assert!(changed.cpu.is_none() && changed.window_cores.is_none());
+        let stable = s.sample().unwrap();
+        assert_eq!(stable.window_cores, Some(stable.cores.len()));
     }
 
     #[test]

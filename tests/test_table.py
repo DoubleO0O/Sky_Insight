@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-from model import ProcessTable, item_cpu, size
+from model import ProcessTable, cpu_caption, item_cpu, size
 
 
 def proc(pid, cpu, start=10, name="worker"):
@@ -135,6 +135,28 @@ class TableTests(unittest.TestCase):
     def test_missing_cpu_sorts_below_real_zero(self):
         self.t.accept(frame(2, proc(1, None), proc(2, 0)))
         self.assertEqual(self.t.rows[0]["pid"], 2)
+
+    def test_cpu_capacity_is_from_the_measured_window_even_after_frozen_frames(self):
+        task = dict(proc(17, 320), scope="/app.slice/app-org.example.Work-1.scope")
+        changed = dict(frame(10, task), cores={f"cpu{i}": None for i in range(3)},
+                       window_ms=1000, window_cores=None)
+        self.t.freeze(True)
+        self.t.accept(changed)
+        self.t.freeze(False)
+        with self.subTest("explanation"):
+            self.assertIn("逻辑 CPU", cpu_caption(changed))
+        for view in ("tasks", "apps", "tree"):
+            with self.subTest(view=view):
+                self.t.set_view(view)
+                self.t.normalized = True
+                self.assertTrue(self.t.rows)
+                self.assertEqual([self.t.fields(i)[3] for i in range(len(self.t.rows))],
+                                 ["—"] * len(self.t.rows))
+                self.t.normalized = False
+                self.assertEqual(self.t.fields(0)[3], "320.0%")
+        self.t.normalized = True
+        self.t.accept(dict(changed, sequence=11, window_cores=3, processes=[dict(task, cpu=96)]))
+        self.assertEqual(self.t.fields(0)[3], "32.0%")
 
     def test_units_are_explicit(self):
         self.assertEqual(size(1024), "1.0 KiB")
