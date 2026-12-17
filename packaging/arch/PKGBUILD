@@ -58,8 +58,12 @@ package() {
     install -Dm644 "packaging/arch/$appid.desktop" "$pkgdir/usr/share/applications/$appid.desktop"
     install -Dm644 "packaging/arch/$appid.Emergency.desktop" "$pkgdir/usr/share/applications/$appid.Emergency.desktop"
     install -Dm644 ui/sky-insight.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/$appid.svg"
-    install -Dm644 README.md "$pkgdir/usr/share/doc/sky-insight/README.md"
-    install -Dm644 docs/DEPENDENCIES.md "$pkgdir/usr/share/doc/sky-insight/DEPENDENCIES.md"
+    local docs="$pkgdir/usr/share/doc/sky-insight"
+    install -dm755 "$docs"
+    install -m644 README.md docs/{DEPENDENCIES,METRICS,SESSION}.md "$docs/"
+    # The offline manual has a flat directory and no developer test checkout.
+    sed -i 's|](docs/|](|g' "$docs/README.md"
+    sed -i 's|\[会话服务与客户端测试\](../tests/dbus_partners.py)|源码中的 `tests/dbus_partners.py`|g' "$docs/SESSION.md"
     local file crate
     for file in "$srcdir"/vendor/*/{LICENSE*,COPYING*,NOTICE*}; do
         [[ -f "$file" ]] || continue

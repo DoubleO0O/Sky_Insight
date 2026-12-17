@@ -15,6 +15,19 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/test_gallery_catalogue.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、组件选择与安装状态、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 压力和换页的独立复算
+
+在启用 PSI 的 Linux 上，以普通用户使用 Python 3.11 或更新版本。在源码目录执行下列命令，输出目录必须尚不存在。核对安装包时使用第二条命令，换用另一个目录。脚本只启动采集器和读取系统统计，不产生压力负载。
+
+```sh
+python3 -IB tests/pressure_reference.py ../local-pressure
+python3 -IB tests/pressure_reference.py --installed ../installed-pressure
+```
+
+先核对第一帧没有虚构速率，再用八段独立样本标定读数的时间差。锁定时间差上限后，每秒在采集器取样前后各读一次内核数据，比较 30 段窗口中的 23 个字段。采样起点允许的最短和最长间隔由两次读数确定。对累计值核对前后边界，对速率再按采集器原始差值和单调时钟区间复算。丢样、时钟逆序、休眠、基线不可信或缺少字段均应拒绝。口径见[读数指南](METRICS.md)。
+
+保留 `environment.json`、`limits.json`、`raw.jsonl`、`diffs.json` 和 `results.json`。误差以独立参考范围的中点为基准，p95 使用最近秩。接近零时只计绝对差，另列非零样本数。若整次读数为零，只能验证空闲路径。另在有配额的独立来宾中复测非零的内存停顿及换页，并记录负载、时间和页大小。不同版本和不同负载的结果分列。
+
 ### 磁盘分层与不完整读数
 
 在隔离来宾对照 `/proc/diskstats` 与 `/sys/dev/block`。用有限大小的临时文件分别读写，记录缓存条件、同窗完成的读写次数、扇区数和耗时。整盘、分区、映射设备和虚拟设备应分列。总览只合计可确认的整盘，不能重复加入分区。没有完成请求时，IOPS 可以为零，平均延迟应缺测。

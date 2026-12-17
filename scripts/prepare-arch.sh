@@ -24,7 +24,8 @@ revision="$semver.r$count.g${sha:0:12}"
 epoch=$(git show -s --format=%ct "$sha")
 mkdir -p -- "$out"
 git archive --format=tar --prefix=sky-insight/ --output="$out/sky-insight-source.tar" "$sha" -- \
-    Cargo.toml Cargo.lock README.md src ui tests packaging/arch docs/DEPENDENCIES.md
+    Cargo.toml Cargo.lock README.md src ui tests packaging/arch \
+    docs/DEPENDENCIES.md docs/METRICS.md docs/SESSION.md
 cargo vendor --frozen --versioned-dirs "$out/vendor" > "$out/vendor-config.txt"
 tar -C "$out" --sort=name --mtime="@$epoch" --numeric-owner --owner=0 --group=0 \
     --mode='u+rwX,go+rX,go-w' -cf "$out/sky-insight-vendor.tar" vendor
