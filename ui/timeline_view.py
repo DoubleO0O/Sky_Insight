@@ -63,6 +63,46 @@ def rank(tasks, metric):
     return sorted(tasks, key=order)
 
 
+class PressureRow:
+    """Keep one button for the lifetime of a visible event."""
+
+    def __init__(self, activate):
+        self.widget = box(True, 3)
+        head = box()
+        self.heading = label("", "section-title", hexpand=True, wrap=True)
+        self.button = button("查看峰值", activate)
+        head.append(self.heading)
+        head.append(self.button)
+        self.widget.append(head)
+        self.reading = label("", wrap=True)
+        self.widget.append(self.reading)
+        self.info = label("", "caption", wrap=True)
+        self.info.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self.widget.append(self.info)
+        self.target = None
+
+    def update(self, alert):
+        heading = f"{alert.title}   ·   {alert.assessment}   ·   {alert.duration}"
+        if self.heading.get_text() != heading:
+            self.heading.set_text(heading)
+        metric = alert.metric
+        target = (alert.peak.key, metric)
+        if self.target == target:
+            return
+        self.target = target
+        when = stamp(alert.peak.measured_at(metric))
+        tip = f"转到 {when} 的{CHARTS[metric][0]}并显示同期排行"
+        self.button.set_tooltip_text(tip)
+        self.button.update_property(
+            [Gtk.AccessibleProperty.LABEL], [f"查看峰值，{alert.title}，{tip}"]
+        )
+        self.reading.set_text(f"{stamp(alert.first.wall_ms)} 起   ·   {when}   {alert.reading}")
+        details = f"{alert.related}。{alert.context}。"
+        if alert.missing:
+            details += f"缺测 {alert.missing}。"
+        self.info.set_text(details + f"建议{alert.hint}。")
+
+
 class TimelineView:
     def __init__(self, app):
         self.app = app
@@ -172,6 +212,16 @@ class TimelineView:
         body.append(details)
         self.events_box = box(True, 6, "surface")
         self.events_box.add_css_class("history-panel")
+        bar = box()
+        bar.append(label("截至所选时间的压力事件", "section-title", hexpand=True))
+        self.older_target = None
+        self.older_events = button("更早的事件", self.open_event)
+        self.older_events.set_visible(False)
+        bar.append(self.older_events)
+        self.events_box.append(bar)
+        self.events_note = label("", "caption", wrap=True)
+        self.events_box.append(self.events_note)
+        self.event_rows = {}
         body.append(self.events_box)
         self.foot = label("", "caption", wrap=True)
         body.append(self.foot)
@@ -191,6 +241,12 @@ class TimelineView:
         self.details.set_homogeneous(width >= 850)
 
     def use_archive(self, page):
+        # A saved copy of a live point may have different retained metadata.
+        # Retire its buttons even if all the timestamps happen to match.
+        for row in self.event_rows.values():
+            self.events_box.remove(row.widget)
+        self.event_rows.clear()
+        self.older_target = None
         self.archive = page
         self.archive_bar.set_visible(page is not None)
         self.minutes.set_visible(page is None)
@@ -324,6 +380,8 @@ class TimelineView:
             self.drawing = []
             self.event_range = None
             self.index = 0
+            self.follow.set_sensitive(self.archive is not None)
+            self.foot.set_text("")
             self.chart.queue_draw()
             for value in (self.readout, self.first, self.last, self.limit, self.findings,
                           self.explanation, self.tasks_title):
@@ -413,41 +471,51 @@ class TimelineView:
             note += "  缺测 " + absent
         self.explanation.set_text(note)
 
-    def event_list(self):
-        while (item := self.events_box.get_first_child()) is not None:
-            self.events_box.remove(item)
-        bar = box()
-        bar.append(label("截至所选时间的压力事件", "section-title", hexpand=True))
-        self.events_box.append(bar)
-        alerts = events(self.points[:self.index + 1], limit=6)
-        if len(alerts) > 5:
-            earlier = alerts.pop(0).first.key
-            bar.append(button("更早的事件", lambda _: self.jump_to(earlier)))
-        if not alerts:
-            self.events_box.append(label("暂未检测到超过阈值的记录", "caption"))
+    def open_event(self, trigger):
+        if trigger is self.older_events:
+            if self.older_target is not None:
+                self.jump_to(self.older_target)
             return
-        self.events_box.append(label("按发生时间倒序列出最多五项。峰值按该类事件的主要指标定位。"
-                                     "仅凭这些信号无法确认卡顿原因。", "caption", wrap=True))
-        for alert in reversed(alerts):
-            metric = alert.metric
-            def jump(_, key=alert.peak.key, chart=metric):
-                self.jump_to(key, chart)
-            when = stamp(alert.peak.measured_at(metric))
-            heading = f"{alert.title}   ·   {alert.assessment}   ·   {alert.duration}"
-            row = box(True, 3)
-            head = box()
-            head.append(label(heading, "section-title", hexpand=True, wrap=True))
-            head.append(button("查看峰值", jump, f"转到 {when} 的{CHARTS[metric][0]}并显示同期排行"))
-            row.append(head)
-            row.append(label(f"{stamp(alert.first.wall_ms)} 起   ·   {when}   {alert.reading}", wrap=True))
-            details = f"{alert.related}。{alert.context}。"
-            if alert.missing:
-                details += f"缺测 {alert.missing}。"
-            details += f"建议{alert.hint}。"
-            info = label(details, "caption", wrap=True)
-            info.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            row.append(info)
-            self.events_box.append(row)
+        # A queued activation can arrive after the row has left the list.
+        for row in self.event_rows.values():
+            if row.button is trigger:
+                self.jump_to(*row.target)
+                return
+
+    def event_list(self):
+        alerts = events(self.points[: self.index + 1], limit=6)
+        self.older_target = alerts.pop(0).first.key if len(alerts) > 5 else None
+        older = self.older_target is not None
+        lost_focus = self.older_events.has_focus() and not older
+        self.older_events.set_visible(older)
+        note = (
+            "按发生时间倒序列出最多五项。峰值按该类事件的主要指标定位。"
+            "仅凭这些信号无法确认卡顿原因。"
+            if alerts
+            else "暂未检测到超过阈值的记录"
+        )
+        if self.events_note.get_text() != note:
+            self.events_note.set_text(note)
+
+        # A rising peak changes the destination, not the event's identity.
+        # Never recycle a focused row for another event at the same position.
+        visible = {(alert.title, alert.first.key): alert for alert in reversed(alerts)}
+        for identity in self.event_rows.keys() - visible.keys():
+            retired = self.event_rows.pop(identity)
+            lost_focus |= retired.button.has_focus()
+            self.events_box.remove(retired.widget)
+        previous = self.events_note
+        for identity, alert in visible.items():
+            row = self.event_rows.get(identity)
+            if row is None:
+                row = self.event_rows[identity] = PressureRow(self.open_event)
+                self.events_box.insert_child_after(row.widget, previous)
+            elif row.widget.get_prev_sibling() is not previous:
+                self.events_box.reorder_child_after(row.widget, previous)
+            row.update(alert)
+            previous = row.widget
+        if lost_focus:
+            (self.older_events if older else self.cursor).grab_focus()
 
     def jump_to(self, key, metric=None):
         self.selected = key

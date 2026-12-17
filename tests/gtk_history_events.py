@@ -132,9 +132,7 @@ try:
 
     # A previous event of the same type has a different trigger. Stay in
     # the archive and keep the export selection intact when navigating.
-    archive = SimpleNamespace(
-        points=record[:5], first=1, last=5, earlier=False, later=True
-    )
+    archive = SimpleNamespace(points=record[:5], first=1, last=5, earlier=False, later=True)
     page.use_archive(archive)
     page.set_end()
     event_button("磁盘活动").emit("clicked")
@@ -144,5 +142,78 @@ try:
     assert "53.6 MiB/s" in page.readout.get_text()
     assert page.rankings[0][1].get_text() == "51.0 MiB/s"
     print("PASS archived write peak retains archive and selection")
+
+    # A live sample can arrive between Tab and Space, or while GTK is
+    # animating activation. Only the same event may keep the focused button.
+    app.timeline = Timeline()
+    app.timeline.remember(sample(1, disk_write=44 * mib, tasks=(worker,)))
+    page.use_archive(None)
+    settle()
+    focused = event_button("磁盘活动")
+    assert focused.grab_focus()
+    settle()
+    assert window.get_focus() is focused
+    app.timeline.remember(sample(2, disk_write=63 * mib, tasks=(worker,)))
+    page.show()
+    settle()
+    assert window.get_focus() is focused, "a new sample stole keyboard focus"
+    assert event_button("磁盘活动") is focused
+    readout = focused.get_parent().get_next_sibling()
+    assert "63.0 MiB/s" in readout.get_text()
+    app.timeline.remember(sample(3, cpu=96.0))
+    page.show()
+    settle()
+    assert window.get_focus() is focused and event_button("磁盘活动") is focused
+    assert focused.activate()
+    settle()
+    settle()
+    assert page.selected == sample(2).key and page.metric == "disk_write"
+    assert "63.0 MiB/s" in page.readout.get_text() and window.get_focus() is page.cursor
+    print("PASS live event retains focus and opens its updated peak")
+
+    page.resume()
+    assert focused.grab_focus()
+    for n in range(4, 16):
+        app.timeline.remember(sample(n, memory=97.0 if n % 2 == 0 else 20.0))
+        page.show()
+    settle()
+    assert focused.get_root() is None
+    assert len(list(children(page.events_box))) == 7
+    earlier = page.events_box.get_first_child().get_last_child()
+    assert earlier.get_label() == "更早的事件" and window.get_focus() is earlier
+    focused.emit("clicked")
+    assert page.selected is None, "a retired button navigated to an unrelated point"
+    earlier.emit("clicked")
+    settle()
+    assert page.selected == sample(4).key
+    print("PASS evicted event cannot redirect a late activation")
+
+    # The same interval can also appear in a long-term recording, where
+    # the task metadata can differ from the in-memory sample.
+    app.timeline = Timeline()
+    app.timeline.remember(sample(1, disk_write=54 * mib, tasks=(worker,)))
+    page.use_archive(None)
+    live_button = event_button("磁盘活动")
+    assert "writer" in live_button.get_parent().get_parent().get_last_child().get_text()
+    archived = sample(1, disk_write=54 * mib, tasks=(replace(worker, name="recorded"),))
+    page.use_archive(
+        SimpleNamespace(points=[archived], first=1, last=1, earlier=False, later=False)
+    )
+    settle()
+    archived_button = event_button("磁盘活动")
+    caption = archived_button.get_parent().get_parent().get_last_child().get_text()
+    assert "recorded" in caption and "writer" not in caption, caption
+    live_button.emit("clicked")
+    assert page.selected is None
+    print("PASS switching sources separates identical event timestamps")
+
+    app.timeline = Timeline()
+    page.use_archive(None)
+    settle()
+    assert not page.foot.get_text() and not page.follow.get_sensitive()
+    assert not page.readout.get_text() and not page.cursor.get_sensitive()
+    assert len(list(children(page.events_box))) == 2
+    assert "未记录" in page.range_note.get_text()
+    print("PASS empty history clears counts, controls and old actions")
 finally:
     window.destroy()
