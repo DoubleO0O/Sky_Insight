@@ -68,8 +68,7 @@ def encode(point, *, version=VERSION):
     # process arguments, paths, descriptors and socket peers are never stored.
     values = astuple(point)
     return json.dumps(
-        values[:RECORD_FIELDS[version]],
-        ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        values[: RECORD_FIELDS[version]], ensure_ascii=False, allow_nan=False, separators=(",", ":")
     ).encode()
 
 
@@ -82,9 +81,37 @@ def _uint(value):
 
 
 def _metric(value):
-    return value is None or (
-        type(value) in (float, int) and 0 <= value < 1e30 and math.isfinite(value)
-    )
+    return value is None or (type(value) in (float, int) and 0 <= value < 1e30 and math.isfinite(value))
+
+
+def _interval(previous, point):
+    # Wall time can jump by days. Never infer a long outage from it.
+    delta = point.elapsed_ms - previous.elapsed_ms
+    if (
+        point.boot != previous.boot
+        or delta < 0
+        or point.seq <= previous.seq
+        or point.gap == "重新开始长期记录"
+    ):
+        return point.window_ms or 0
+    return delta
+
+
+def _checked_sample(row):
+    key, clock, wall, payload, proof = row
+    if (
+        not _uint(key)
+        or not key
+        or not _uint(clock)
+        or not _uint(wall)
+        or not isinstance(payload, bytes)
+        or sha256(payload).digest() != proof
+    ):
+        raise ArchiveError("记录或保留时间校验失败，未覆盖旧记录")
+    point = decode(payload)
+    if point.wall_ms != wall or (key == 1 and clock != 0):
+        raise ArchiveError("记录时间与采样内容不一致，未覆盖旧记录")
+    return clock, point
 
 
 def decode(data):
@@ -126,16 +153,20 @@ def decode(data):
             or not _metric(point.swap_in)
             or not _metric(point.cpu_mhz)
             or (point.cpu_ticks is None) != (point.cpu_expected is None)
-            or (point.cpu_ticks is not None and (
-                not _uint(point.cpu_ticks) or not _metric(point.cpu_expected) or point.cpu_expected <= 0
-            ))
+            or (
+                point.cpu_ticks is not None
+                and (
+                    not _uint(point.cpu_ticks) or not _metric(point.cpu_expected) or point.cpu_expected <= 0
+                )
+            )
             or any(
                 v is not None and (type(v) not in (int, float) or not -273.15 <= v <= 250)
                 for v in (point.cpu_temp, point.gpu_temp)
             )
-            or (point.sensor_ms is not None and (
-                not _uint(point.sensor_ms) or point.sensor_ms > 253402300798000
-            ))
+            or (
+                point.sensor_ms is not None
+                and (not _uint(point.sensor_ms) or point.sensor_ms > 253402300798000)
+            )
             or len(point.sources) != 3
             or not all(_uint(v) for v in point.sources[:2])
             or (point.sources[2] is not None and not _string(point.sources[2], 256))
@@ -155,9 +186,7 @@ def _private(path, directory=False):
         or meta.st_mode & 0o077
         or (not directory and meta.st_nlink != 1)
     ):
-        raise ArchiveError(
-            "记录目录或文件不满足当前用户独占要求，请选择支持 Linux 权限的本地目录"
-        )
+        raise ArchiveError("记录目录或文件不满足当前用户独占要求，请选择支持 Linux 权限的本地目录")
     return meta.st_dev, meta.st_ino
 
 
@@ -177,9 +206,7 @@ def open_file(root, policy, *, create=False, write=False):
         if shutil.disk_usage(folder).free < RESERVE + 65536:
             raise Full("可用空间不足，未开始写入")
         try:
-            fd = os.open(
-                path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600
-            )
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         except FileExistsError:
             pass
         else:
@@ -193,24 +220,18 @@ def open_file(root, policy, *, create=False, write=False):
         if os.path.lexists(side):
             _private(side)
     mode = "rw" if create or write else "ro"
-    db = sqlite3.connect(
-        f"{path.as_uri()}?mode={mode}", uri=True, isolation_level=None, timeout=0.5
-    )
+    db = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, isolation_level=None, timeout=0.5)
     try:
         if identity != _private(path):
             raise ArchiveError("记录文件在打开时发生变化")
-        return Archive(
-            db, policy, create=new, path=path, identity=identity, readonly=mode == "ro"
-        )
+        return Archive(db, policy, create=new, path=path, identity=identity, readonly=mode == "ro")
     except BaseException:
         db.close()
         raise
 
 
 class Archive:
-    def __init__(
-        self, db, policy, *, create=False, path=None, identity=None, readonly=False
-    ):
+    def __init__(self, db, policy, *, create=False, path=None, identity=None, readonly=False):
         self.db, self.policy, self.path, self.identity = db, policy, path, identity
         self.db.execute("PRAGMA trusted_schema=OFF")
         self.db.execute("PRAGMA temp_store=MEMORY")
@@ -222,24 +243,12 @@ class Archive:
                 self.db.execute(f"PRAGMA user_version={VERSION}")
                 self.db.execute(META)
                 self.db.execute(SAMPLES)
-                self.db.execute(
-                    "INSERT INTO identity VALUES (?)", (secrets.token_hex(16),)
-                )
+                self.db.execute("INSERT INTO identity VALUES (?)", (secrets.token_hex(16),))
         self.version = self.scalar("PRAGMA user_version")
-        if (
-            self.scalar("PRAGMA application_id") != APPLICATION
-            or self.version not in RECORD_FIELDS
-        ):
+        if self.scalar("PRAGMA application_id") != APPLICATION or self.version not in RECORD_FIELDS:
             raise ArchiveError("不是兼容的记录文件。未尝试升级或覆盖，请保留原件。")
-        schema = dict(
-            db.execute(
-                "SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'"
-            )
-        )
-        if (
-            schema != {"identity": META, "samples": SAMPLES}
-            or self.scalar("PRAGMA quick_check(1)") != "ok"
-        ):
+        schema = dict(db.execute("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'"))
+        if schema != {"identity": META, "samples": SAMPLES} or self.scalar("PRAGMA quick_check(1)") != "ok":
             raise ArchiveError("记录文件检查失败，未覆盖原记录")
         self.token = self.scalar("SELECT token FROM identity")
         if not _string(self.token) or len(self.token) != 32:
@@ -281,10 +290,7 @@ class Archive:
         if len(data) > MAX_RECORD or len(point.tasks) > 1024:
             raise Full("单个采样点过大，请减少固定关注的进程")
         decode(data)
-        if (
-            self.path
-            and shutil.disk_usage(self.path.parent).free < RESERVE + len(data) * 2
-        ):
+        if self.path and shutil.disk_usage(self.path.parent).free < RESERVE + len(data) * 2:
             raise Full("可用磁盘空间不足。已停止长期记录，保留现有数据。")
         try:
             self._insert(point, data)
@@ -304,47 +310,58 @@ class Archive:
         with self.transaction():
             if self.token != self.scalar("SELECT token FROM identity"):
                 raise ArchiveError("记录已由其他会话清除，停止写入")
-            previous = self.db.execute(
-                "SELECT clock,data,digest FROM samples ORDER BY id DESC LIMIT 1"
-            ).fetchone()
+            tail = self.db.execute(
+                "SELECT id,clock,wall,data,digest FROM samples ORDER BY id DESC LIMIT 2"
+            ).fetchall()
             clock = 0
-            if previous:
-                last_clock, payload, proof = previous
-                if not isinstance(payload, bytes) or sha256(payload).digest() != proof:
-                    raise ArchiveError("末条记录校验失败，未覆盖旧记录")
-                last = decode(payload)
-                # Wall time can jump by days. Use the suspend-aware boot clock
-                # within a session and never infer a long outage from wall time.
-                delta = point.elapsed_ms - last.elapsed_ms
-                if (
-                    point.boot != last.boot
-                    or delta < 0
-                    or point.seq <= last.seq
-                    or point.gap == "重新开始长期记录"
-                ):
-                    delta = point.window_ms or 0
-                clock = last_clock + delta
+            if tail:
+                latest = _checked_sample(tail[0])
+                if len(tail) > 1:
+                    self._check_interval(_checked_sample(tail[1]), latest)
+                last_clock, last = latest
+                clock = last_clock + _interval(last, point)
+                first = self.scalar("SELECT clock FROM samples ORDER BY id LIMIT 1")
+                if not _uint(clock) or not _uint(first) or first > last_clock:
+                    raise ArchiveError("记录保留时间无效，未覆盖旧记录")
                 cutoff = clock - self.policy.span * 1000
-                if cutoff >= self.scalar(
-                    "SELECT clock FROM samples ORDER BY id LIMIT 1"
-                ):
-                    if not self.policy.circular:
-                        raise Full("已达到记录时长，未覆盖旧记录")
-                    self.db.execute("DELETE FROM samples WHERE clock<=?", (cutoff,))
-            if reclaim:
-                required = len(data) + 3 * self.page_size
-                while required > 0:
-                    row = self.db.execute(
-                        "SELECT id,length(data) FROM samples ORDER BY id LIMIT 1"
-                    ).fetchone()
-                    if not row:
-                        break
-                    self.db.execute("DELETE FROM samples WHERE id=?", (row[0],))
-                    required -= row[1]
+                if cutoff >= first and not self.policy.circular:
+                    raise Full("已达到记录时长，未覆盖旧记录")
+                if cutoff >= first or reclaim:
+                    self._expire(cutoff, len(data) + 3 * self.page_size if reclaim else 0)
             self.db.execute(
                 "INSERT INTO samples(clock,wall,data,digest) VALUES (?,?,?,?)",
                 (clock, point.wall_ms, data, sha256(data).digest()),
             )
+
+    def _check_interval(self, previous, current):
+        before, last = previous
+        clock, point = current
+        if clock - before == _interval(last, point):
+            return
+        # The original v1 recorder used positive wall deltas. Existing
+        # archives can contain both conventions without a schema upgrade.
+        if self.version == 1 and clock - before == max(0, point.wall_ms - last.wall_ms):
+            return
+        raise ArchiveError("记录间隔与采样内容不一致，未覆盖旧记录")
+
+    def _expire(self, cutoff, required):
+        # Never delete an arbitrary set of rows by an unchecked clock column.
+        # Validate the oldest consecutive prefix and the first retained sample
+        # inside the same write transaction. Leave all rows on any failure.
+        if not self.policy.circular:
+            raise Full("未允许覆盖旧记录")
+        previous = through = None
+        for row in self.db.execute("SELECT id,clock,wall,data,digest FROM samples ORDER BY id"):
+            current = _checked_sample(row)
+            if previous is not None:
+                self._check_interval(previous, current)
+            if current[0] > cutoff and required <= 0:
+                break
+            through = row[0]
+            required -= len(row[3])
+            previous = current
+        if through is not None:
+            self.db.execute("DELETE FROM samples WHERE id<=?", (through,))
 
     def stats(self):
         return {

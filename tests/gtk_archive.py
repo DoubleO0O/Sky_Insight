@@ -2,23 +2,20 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import traceback
+from contextlib import closing
 from pathlib import Path
 
 installed = "--installed" in sys.argv
 if installed:
-    if not Path("/dev/virtio-ports/sky.results").exists() or not os.environ.get(
-        "WAYLAND_DISPLAY"
-    ):
+    if not Path("/dev/virtio-ports/sky.results").exists() or not os.environ.get("WAYLAND_DISPLAY"):
         raise SystemExit("Installed tests require the dedicated Arch Wayland guest")
     sys.path.insert(0, "/usr/lib/sky-insight")
-elif (
-    os.environ.get("DISPLAY")
-    and os.environ.get("SKY_INSIGHT_TEST_DISPLAY") == os.environ["DISPLAY"]
-):
+elif os.environ.get("DISPLAY") and os.environ.get("SKY_INSIGHT_TEST_DISPLAY") == os.environ["DISPLAY"]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 else:
     raise SystemExit("A dedicated test display is required")
@@ -39,9 +36,7 @@ def wait(predicate, seconds=8):
 def answer(accept=True):
     yield 400
     if installed:
-        keys = (
-            ["-k", "Tab", "-s", "170", "-k", "Return"] if accept else ["-k", "Escape"]
-        )
+        keys = ["-k", "Tab", "-s", "170", "-k", "Return"] if accept else ["-k", "Escape"]
         proc = subprocess.Popen(["wtype", "-s", "220", *keys, "-s", "200"])
         yield from wait(lambda: proc.poll() is not None)
         assert proc.returncode == 0
@@ -58,9 +53,7 @@ def capture(name):
     elif dest := os.environ.get("SKY_INSIGHT_TEST_EVIDENCE"):
         from PIL import ImageGrab
 
-        ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(
-            Path(dest) / (name + ".png")
-        )
+        ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(Path(dest) / (name + ".png"))
 
 
 def steps(root):
@@ -137,9 +130,7 @@ def steps(root):
     yield from wait(lambda: destination.exists() and not panel.saving)
     assert len(json.loads(destination.read_bytes())["samples"]) == rec.written
     panel.window.close()
-    print(
-        "PASS read-only history, gap marker, peak and approved JSON export", flush=True
-    )
+    print("PASS read-only history, gap marker, peak and approved JSON export", flush=True)
     app.open_page("record")
     controls.delete.emit("clicked")
     yield from answer(False)
@@ -151,6 +142,37 @@ def steps(root):
     yield from wait(lambda: not controls.loading)
     assert "尚无" in controls.result.get_text()
     print("PASS cancel and confirm clearing only this test archive", flush=True)
+
+    # Only the fresh test database under TemporaryDirectory is touched here.
+    # Stop the writer before simulating damage to its retention metadata.
+    controls.start.emit("clicked")
+    yield from answer()
+    yield from wait(lambda: controls.recorder is not rec and controls.recorder.written >= 3)
+    seeded = controls.recorder
+    controls.stop.emit("clicked")
+    yield from wait(lambda: not seeded.thread.is_alive())
+    assert not seeded.failure and db.resolve().is_relative_to(root.resolve())
+    with closing(sqlite3.connect(db, isolation_level=None)) as connection:
+        connection.execute("UPDATE samples SET clock=999999999 WHERE id=(SELECT max(id) FROM samples)")
+    damaged = db.read_bytes()
+    controls.circular.set_active(True)
+    controls.span.set_selected(0)
+    controls.start.emit("clicked")
+    yield from answer()
+    yield from wait(lambda: controls.recorder is not seeded and controls.recorder.failure)
+    yield from wait(lambda: "未覆盖" in controls.status.get_text())
+    seq = app.table.latest["sequence"]
+    yield from wait(lambda: app.table.latest["sequence"] > seq)
+    assert not controls.recorder.active and controls.recorder.written == 0
+    assert db.read_bytes() == damaged
+    capture("archive-damage")
+    controls.open.emit("clicked")
+    yield from wait(lambda: controls.page and app.current_page == "history")
+    assert len(controls.page.points) == seeded.written
+    assert db.read_bytes() == damaged
+    print(
+        "PASS damaged retention clock stops writes, preserves bytes, live sampling and recovery", flush=True
+    )
     app.window.close()
 
 

@@ -21,7 +21,7 @@ def point(seq):
 class ArchiveTests(unittest.TestCase):
     def test_v2_keeps_its_payload_and_new_archives_retain_clock_evidence(self):
         frame = sample(3)
-        frame["cpu"] = dict(busy=None, elapsed_ticks=274, expected_ticks=400)
+        frame["cpu"] = {"busy": None, "elapsed_ticks": 274, "expected_ticks": 400}
         original = digest(frame, set())
         self.assertEqual(decode(encode(original)), original)
         self.assertIn("计时异常", decode(encode(original)).cpu_warning)
@@ -105,12 +105,87 @@ class ArchiveTests(unittest.TestCase):
             a.append(point(2))
         self.assertEqual(a.db.execute("SELECT data FROM samples").fetchall(), [(b"\0",)])
 
+    def test_damaged_retention_clock_cannot_expire_unrelated_samples(self):
+        for target, value in ((5, 1000000), (5, 2**63 - 1), (4, -1), (1, -1000000), (2, "bad")):
+            with self.subTest(target=target, value=value):
+                a = self.storage(span=5, circular=True)
+                for seq in range(5):
+                    a.append(point(seq))
+                a.db.execute("UPDATE samples SET clock=? WHERE id=?", (value, target))
+                before = a.db.execute("SELECT * FROM samples ORDER BY id").fetchall()
+                with self.assertRaises(ArchiveError):
+                    a.append(point(5))
+                self.assertEqual(a.db.execute("SELECT * FROM samples ORDER BY id").fetchall(), before)
+
+    def test_damage_in_expiring_prefix_stops_both_time_and_space_reclamation(self):
+        for change in ("data=x'00'", "wall=wall+1", "digest=x'00'"):
+            for reclaim in (False, True):
+                with self.subTest(change=change, reclaim=reclaim):
+                    a = self.storage(span=60 if reclaim else 4, circular=True)
+                    for seq in range(4):
+                        a.append(point(seq))
+                    a.db.execute(f"UPDATE samples SET {change} WHERE id=1")
+                    before = a.db.execute("SELECT * FROM samples ORDER BY id").fetchall()
+                    with self.assertRaises(ArchiveError):
+                        a._insert(point(4), encode(point(4)), reclaim=reclaim)
+                    self.assertEqual(a.db.execute("SELECT * FROM samples ORDER BY id").fetchall(), before)
+
+    def test_change_in_middle_of_retention_order_never_deletes_a_non_prefix(self):
+        a = self.storage(span=6, circular=True)
+        for seq in range(6):
+            a.append(point(seq))
+        a.db.execute("UPDATE samples SET clock=0 WHERE id=4")
+        a.append(point(6))
+        self.assertEqual(
+            [r[0] for r in a.db.execute("SELECT id FROM samples ORDER BY id")], [2, 3, 4, 5, 6, 7]
+        )
+        a.append(point(7))
+        with self.assertRaises(ArchiveError):
+            a.append(point(8))
+
+    def test_invalid_metadata_never_turns_into_an_unhandled_recorder_error(self):
+        for value in (2**63 - 1, "not-a-time", -1, 0.5):
+            with self.subTest(value=value):
+                a = self.storage()
+                a.append(point(1))
+                a.db.execute("UPDATE samples SET clock=?", (value,))
+                with self.assertRaises(ArchiveError):
+                    a.append(point(2))
+
+    def test_early_v1_wall_clock_records_can_be_reopened_and_expired_in_order(self):
+        source = self.storage(span=3, circular=True)
+        source.db.execute("PRAGMA user_version=1")
+        old = Archive(source.db, source.policy)
+        old.append(point(1))
+        old.append(dataclasses.replace(point(2), wall_ms=point(1).wall_ms + 1100))
+        old.db.execute("UPDATE samples SET clock=1100 WHERE id=2")
+        reopened = Archive(source.db, source.policy)
+        for seq in (3, 4, 5):
+            reopened.append(point(seq))
+        self.assertEqual([p.seq for p in reopened.page().points], [3, 4, 5])
+        self.assertEqual(reopened.scalar("PRAGMA user_version"), 1)
+
+    def test_failed_expiration_in_file_leaves_all_original_bytes_and_readable_samples(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "record.sqlite3"
+            policy = Policy(period=1, span=4, circular=True)
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                a = Archive(db, policy, create=True)
+                for seq in range(4):
+                    a.append(point(seq))
+                db.execute("UPDATE samples SET clock=50000000 WHERE id=4")
+            before = path.read_bytes()
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                a = Archive(db, policy)
+                with self.assertRaises(ArchiveError):
+                    a.append(point(4))
+                self.assertEqual(a.page().points, tuple(point(i) for i in range(4)))
+            self.assertEqual(path.read_bytes(), before)
+
     def test_failed_write_rolls_back_expiration(self):
         a = self.storage(span=1, circular=True)
         a.append(point(1))
-        a.db.execute(
-            "CREATE TRIGGER fail BEFORE INSERT ON samples BEGIN SELECT RAISE(ABORT, 'no'); END"
-        )
+        a.db.execute("CREATE TRIGGER fail BEFORE INSERT ON samples BEGIN SELECT RAISE(ABORT, 'no'); END")
         with self.assertRaises(sqlite3.DatabaseError):
             a.append(point(2))
         self.assertEqual(a.page().points, (point(1),))
@@ -135,9 +210,7 @@ class ArchiveTests(unittest.TestCase):
         last = a.page(count=5)
         mid = a.page(before=last.first, count=5)
         first = a.page(before=mid.first, count=5)
-        self.assertEqual(
-            [p.seq for p in first.points + mid.points + last.points], list(range(13))
-        )
+        self.assertEqual([p.seq for p in first.points + mid.points + last.points], list(range(13)))
         self.assertEqual(a.page(after=first.last, count=5).points, mid.points)
 
     def test_unknown_version_unrelated_database_and_corruption_are_preserved(self):
@@ -192,9 +265,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [])
             elsewhere = root / "elsewhere"
             elsewhere.mkdir()
-            (root / "sky-insight-history").symlink_to(
-                elsewhere, target_is_directory=True
-            )
+            (root / "sky-insight-history").symlink_to(elsewhere, target_is_directory=True)
             with self.assertRaises(ArchiveError):
                 open_file(root, Policy(), create=True)
             self.assertEqual(list(elsewhere.iterdir()), [])
