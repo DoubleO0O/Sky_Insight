@@ -1,9 +1,9 @@
 """A lost or stalled sampler must not leave actionable stale rows on screen."""
 
+import logging
 import os
 import subprocess
 import sys
-import traceback
 from pathlib import Path
 
 installed = "--installed" in sys.argv
@@ -101,8 +101,9 @@ def advance(iterator):
         GLib.timeout_add(next(iterator), advance, iterator)
     except StopIteration:
         pass
-    except Exception:
-        errors.append(traceback.format_exc())
+    except Exception as exc:
+        logging.getLogger(__name__).exception("GTK interaction failed")
+        errors.append(exc)
         app.quit_completely()
         app.quit()
     return GLib.SOURCE_REMOVE
@@ -114,5 +115,5 @@ with subprocess.Popen([sys.executable, "-IBc", "import sys; sys.stdin.readline()
     child.stdin.close()
     assert child.wait(timeout=4) == 0
 if errors:
-    raise AssertionError(errors)
+    raise AssertionError("GTK interaction failed") from errors[0]
 assert code == 0 and app.feed is None

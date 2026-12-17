@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-from history import Timeline, digest, segments, aggregate, describe, select_peak
+from history import Timeline, aggregate, describe, digest, segments, select_peak
 
 
 def sample(seq, cpu=3.0, start=1, boot="demo", offset=0, stamp=None):
@@ -19,7 +19,7 @@ class HistoryTests(unittest.TestCase):
         line = Timeline()
         line.append(sample(1, 7))
         frame = sample(2, 82)
-        frame["cpu"] = dict(busy=None, iowait=None, elapsed_ticks=274, expected_ticks=400.0)
+        frame["cpu"] = {"busy": None, "iowait": None, "elapsed_ticks": 274, "expected_ticks": 400.0}
         point = line.append(frame)
         line.append(sample(3, 0))
         self.assertIsNone(point.cpu)

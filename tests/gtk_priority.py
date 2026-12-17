@@ -1,9 +1,9 @@
 """Check only disposable child processes on an isolated installed Wayland desktop."""
 
+import logging
 import os
 import subprocess
 import sys
-import traceback
 from pathlib import Path
 
 if (os.geteuid() == 0 or not Path("/dev/virtio-ports/sky.results").exists()
@@ -19,8 +19,8 @@ errors = []
 
 def child():
     return subprocess.Popen(
-        [sys.executable, "-IBc", "from pathlib import Path; import sys; "
-         "Path('/proc/self/comm').write_text('si-priority'); sys.stdin.readline()"],
+        [sys.executable, "-IBc", ("from pathlib import Path; import sys; "
+                                  "Path('/proc/self/comm').write_text('si-priority'); sys.stdin.readline()")],
         stdin=subprocess.PIPE, process_group=0)
 
 
@@ -73,8 +73,9 @@ def advance(iterator):
         GLib.timeout_add(next(iterator), advance, iterator)
     except StopIteration:
         pass
-    except Exception:
-        errors.append(traceback.format_exc())
+    except Exception as exc:
+        logging.getLogger(__name__).exception("GTK interaction failed")
+        errors.append(exc)
         if app.window:
             app.window.close()
         app.quit()
@@ -88,5 +89,5 @@ with child() as first, child() as other:
     other.stdin.close()
     assert not first.wait(timeout=3) and not other.wait(timeout=3)
 if errors:
-    raise AssertionError(errors)
+    raise AssertionError("GTK interaction failed") from errors[0]
 assert not result and app.feed is None

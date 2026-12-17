@@ -1,12 +1,11 @@
 """Run only in a disposable PID namespace, as the dedicated ordinary user."""
 import os
-from pathlib import Path
 import subprocess
 import sys
-import time
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-from actions import PendingAction, Target, Refused, read_identity
+from actions import PendingAction, Refused, Target, read_identity
 
 
 def target(process):

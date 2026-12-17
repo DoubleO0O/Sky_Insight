@@ -28,7 +28,7 @@ def data():
 class ReportTests(unittest.TestCase):
     def test_cpu_clock_warning_does_not_taint_task_percentages_or_other_metrics(self):
         frame = sample(2, 82)
-        frame["cpu"] = dict(busy=None, iowait=None, elapsed_ticks=274, expected_ticks=400.0)
+        frame["cpu"] = {"busy": None, "iowait": None, "elapsed_ticks": 274, "expected_ticks": 400.0}
         point = Timeline().append(frame)
         doc = Report([point], ("cpu", "memory"), task=point.tasks[0].key(point.boot))
         sample_row = json.loads(b"".join(doc.chunks("json")))["samples"][0]

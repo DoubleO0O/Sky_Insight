@@ -39,6 +39,7 @@ check() {
     export CARGO_HOME="$srcdir/cargo" CARGO_TARGET_DIR="$srcdir/target"
     cargo test --frozen --workspace --release
     python -B -m unittest discover -s tests
+    SKY_INSIGHT_ENGINE="$CARGO_TARGET_DIR/release/sky-insight-engine" python -B tests/check_stream.py
     "$CARGO_TARGET_DIR/release/sky-insight-engine" --once |
         python -c 'import json,sys; s=json.load(sys.stdin); assert s["schema"] == 1 and s["processes"]'
 }
