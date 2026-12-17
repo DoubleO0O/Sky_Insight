@@ -184,7 +184,13 @@ class RecordView:
             path = chooser.select_folder_finish(reply).get_path()
         except GLib.Error:
             return
-        if not path or self.closed:
+        if (
+            not path
+            or self.closed
+            or self.loading
+            or self.confirmation
+            or (self.recorder and self.recorder.thread.is_alive())
+        ):
             return
         self.root = Path(path)
         self.page = None
@@ -229,10 +235,17 @@ class RecordView:
             + behaviour
             + "\n记录中包含进程名称和实例标识。停止后文件仍保留，直到手动清除。"
         )
-        self.ask("开始长期本地记录？", text, "确认开始", lambda: self.record(policy))
+        root = self.root
+        self.ask(
+            "开始长期本地记录？", text, "确认开始", lambda: self.record(policy, root)
+        )
 
-    def record(self, policy):
-        if self.loading or (self.recorder and self.recorder.thread.is_alive()):
+    def record(self, policy, root=None):
+        if (
+            self.loading
+            or (root is not None and root != self.root)
+            or (self.recorder and self.recorder.thread.is_alive())
+        ):
             return
         self.recorder = Recorder(self.root, policy)
         self.recorder.start()
@@ -267,18 +280,30 @@ class RecordView:
             self.refresh()
 
     def read(self, *, before=None, after=None):
-        self.run(lambda: browse(self.root, before=before, after=after))
+        root = self.root
+        self.run(lambda: browse(root, before=before, after=after))
 
     def erase(self, *_):
         if self.page and self.page.points and self.delete.get_sensitive():
-            proof = self.page.proof
+            page, root = self.page, self.root
+
+            def confirmed():
+                if (
+                    self.page is not page
+                    or self.root != root
+                    or not self.delete.get_sensitive()
+                ):
+                    self.result.set_text("记录选择已改变，请重新打开并确认清除")
+                    return
+                self.run(lambda: clear(root, page.proof))
+
             self.ask(
                 "清除整个记录库？",
                 self.destination.get_text()
                 + "\n清除该位置的全部长期记录，不只清除当前页。此操作不可撤销。"
                 "内存中的实时采样不受影响。",
                 "全部清除",
-                lambda: self.run(lambda: clear(self.root, proof)),
+                confirmed,
             )
 
     def run(self, operation):

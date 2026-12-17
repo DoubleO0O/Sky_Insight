@@ -177,7 +177,7 @@ def decode(data):
         raise ArchiveError("记录内容损坏，已保留原文件") from exc
 
 
-def _private(path, directory=False):
+def _private_stat(path, directory=False):
     meta = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     if (
@@ -187,6 +187,11 @@ def _private(path, directory=False):
         or (not directory and meta.st_nlink != 1)
     ):
         raise ArchiveError("记录目录或文件不满足当前用户独占要求，请选择支持 Linux 权限的本地目录")
+    return meta
+
+
+def _private(path, directory=False):
+    meta = _private_stat(path, directory)
     return meta.st_dev, meta.st_ino
 
 
@@ -233,6 +238,7 @@ def open_file(root, policy, *, create=False, write=False):
 class Archive:
     def __init__(self, db, policy, *, create=False, path=None, identity=None, readonly=False):
         self.db, self.policy, self.path, self.identity = db, policy, path, identity
+        self._session = object()
         self.db.execute("PRAGMA trusted_schema=OFF")
         self.db.execute("PRAGMA temp_store=MEMORY")
         self.db.execute("PRAGMA cache_size=-1024")
@@ -369,6 +375,20 @@ class Archive:
             "bytes": self.scalar("PRAGMA page_count") * self.page_size,
         }
 
+    def _clear_proof(self, maximum):
+        # A backup can have the same token and highest row id as its source.
+        # Capture the file revision while holding the SQLite transaction.
+        # Do not open and close a second descriptor here: that can release
+        # process-wide POSIX locks held by SQLite.
+        if self.path is None:
+            revision = self._session, self.db.total_changes, self.scalar("PRAGMA data_version")
+        else:
+            meta = _private_stat(self.path)
+            if (meta.st_dev, meta.st_ino) != self.identity:
+                raise ArchiveError("记录文件已被替换，请重新打开")
+            revision = self.path, self.identity, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
+        return self.scalar("SELECT token FROM identity"), maximum, revision
+
     def page(self, *, before=None, after=None, count=900):
         if (before is not None and after is not None) or not 1 <= count <= 1800:
             raise ValueError("invalid archive page")
@@ -383,6 +403,7 @@ class Archive:
         with self.transaction(write=False):
             minimum = self.scalar("SELECT min(id) FROM samples") or 0
             maximum = self.scalar("SELECT max(id) FROM samples") or 0
+            clear_proof = self._clear_proof(maximum)
             for key, data, proof in self.db.execute(sql, (marker, count)):
                 if not isinstance(data, bytes) or sha256(data).digest() != proof:
                     raise ArchiveError("记录校验失败，原文件已保留")
@@ -398,17 +419,15 @@ class Archive:
             tuple(p for _, p in result),
             first,
             last,
-            (self.token, maximum),
+            clear_proof,
             first > minimum,
             last < maximum,
         )
 
     def clear(self, proof):
         with self.transaction():
-            if proof != (
-                self.scalar("SELECT token FROM identity"),
-                self.scalar("SELECT max(id) FROM samples") or 0,
-            ):
+            maximum = self.scalar("SELECT max(id) FROM samples") or 0
+            if proof != self._clear_proof(maximum):
                 raise ArchiveError("记录已改变，请重新打开并确认清除")
             self.db.execute("DELETE FROM samples")
             self.db.execute("UPDATE identity SET token=?", (secrets.token_hex(16),))

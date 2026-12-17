@@ -203,6 +203,65 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ArchiveError):
             a.clear(stamp)
 
+    def test_clear_cannot_cross_a_backup_with_the_same_token_and_last_id(self):
+        original = self.storage()
+        original.append(point(1))
+        proof = original.page().proof
+        copy = self.storage()
+        original.db.backup(copy.db)
+        restored = Archive(copy.db, copy.policy)
+        self.assertEqual(restored.token, original.token)
+        self.assertEqual(restored.page().last, original.page().last)
+        with self.assertRaises(ArchiveError):
+            restored.clear(proof)
+        self.assertEqual(restored.page().points, (point(1),))
+        self.assertEqual(original.page().points, (point(1),))
+
+    def test_clear_rejects_a_changed_sample_even_if_last_id_stays_the_same(self):
+        a = self.storage()
+        for n in range(3):
+            a.append(point(n))
+        proof = a.page().proof
+        a.db.execute("UPDATE samples SET clock=clock+1 WHERE id=2")
+        with self.assertRaises(ArchiveError):
+            a.clear(proof)
+        self.assertEqual(a.stats()["count"], 3)
+
+    def test_clear_is_bound_to_the_previewed_file_and_revision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            if root.stat().st_mode & 0o077:
+                with self.assertRaises(ArchiveError):
+                    open_file(root, Policy(), create=True)
+                return
+            with closing(open_file(root, Policy(), create=True)) as store:
+                store.append(point(1))
+                store.append(point(2))
+                path = store.path
+            with closing(open_file(root, Policy())) as reader:
+                proof = reader.page().proof
+            backup = path.with_suffix(".backup")
+            backup.touch(mode=0o600, exist_ok=False)
+            backup.write_bytes(path.read_bytes())
+            self.assertNotEqual(path.stat().st_ino, backup.stat().st_ino)
+            os.replace(backup, path)
+            original = path.read_bytes()
+            with closing(open_file(root, Policy(), write=True)) as writer:
+                with self.assertRaises(ArchiveError):
+                    writer.clear(proof)
+                proof = writer.page().proof
+            self.assertEqual(path.read_bytes(), original)
+            stamp = path.stat()
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+            with closing(open_file(root, Policy(), write=True)) as writer, self.assertRaises(ArchiveError):
+                writer.clear(proof)
+            self.assertEqual(path.read_bytes(), original)
+            with closing(open_file(root, Policy())) as reader:
+                proof = reader.page().proof
+            with closing(open_file(root, Policy(), write=True)) as writer:
+                writer.clear(proof)
+                self.assertFalse(writer.page().points)
+
     def test_paged_read_is_bounded_and_has_no_gaps_or_duplicates(self):
         a = self.storage()
         for n in range(13):

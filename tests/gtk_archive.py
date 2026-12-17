@@ -135,6 +135,27 @@ def steps(root):
     controls.delete.emit("clicked")
     yield from answer(False)
     assert controls.page
+
+    # Replace only this temporary fixture, with an exact backup. Its stored
+    # token and last row number are unchanged, but it was never previewed.
+    controls.delete.emit("clicked")
+    assert controls.confirmation and db.resolve().is_relative_to(root.resolve())
+    backup = db.with_suffix(".restored")
+    saved = db.read_bytes()
+    with backup.open("xb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(saved)
+    assert db.stat().st_ino != backup.stat().st_ino
+    os.replace(backup, db)
+    yield from answer()
+    yield from wait(lambda: not controls.loading)
+    assert db.read_bytes() == saved, "old confirmation changed the restored archive"
+    assert not controls.page and "重新打开" in controls.result.get_text()
+    print("PASS old confirmation cannot clear a restored backup", flush=True)
+    controls.open.emit("clicked")
+    yield from wait(lambda: controls.page and app.current_page == "history")
+    assert len(controls.page.points) == rec.written
+    app.open_page("record")
     controls.delete.emit("clicked")
     yield from answer()
     yield from wait(lambda: not controls.loading and controls.page is None)
