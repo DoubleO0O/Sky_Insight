@@ -347,6 +347,7 @@ class Monitor(Gtk.Application):
         if getattr(self, "watched_surface", None) is not surface:
             self.watched_surface = surface
             surface.connect("notify::width", self.resize_navigation)
+            surface.connect("notify::height", self.resize_navigation)
         self.resize_navigation()
 
     def resize_navigation(self, *_):
@@ -369,7 +370,7 @@ class Monitor(Gtk.Application):
             text.set_visible(not narrow)
         for metric in (self.cpu, self.memory):
             metric.note.set_visible(width >= 640)
-        self.overview.bottom.set_orientation(Gtk.Orientation.VERTICAL if width < 650 else Gtk.Orientation.HORIZONTAL)
+        self.overview.resize(width, surface.get_height() if surface else self.window.get_height())
         if "history_page" in vars(self):
             self.history_page.resize(width)
 
@@ -569,6 +570,7 @@ class Monitor(Gtk.Application):
         if self.current_page == "links":
             self.links.sampled()
         if self.timeline is not None:
+            self.overview.invalidate()
             self.timeline.next_gap = "采样中断，重新建立基线"
             self.record.background.sampling.invalidate()
             self.record.refresh()
@@ -723,10 +725,15 @@ class Monitor(Gtk.Application):
     def inspect_selected(self, *_):
         if self.emergency or self.current_page != "tasks" or not self.inspect.get_sensitive():
             return
+        self.inspect_instance(self.table.selected)
+
+    def inspect_instance(self, key):
+        if not self.window or self.emergency or self.transferring or not self.samples_current():
+            return
         from inspection import Inspector
         if self.inspector:
             self.inspector.window.close()
-        self.inspector = Inspector(self, self.table.selected)
+        self.inspector = Inspector(self, key)
 
     def find_owners(self, *_):
         dialog = Gtk.FileDialog(title="选择要查找占用者的本地文件")

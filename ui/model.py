@@ -2,6 +2,7 @@
 import math
 from collections import deque
 from datetime import datetime
+from heapq import nsmallest
 from itertools import chain
 
 from groups import application_key, display_name, task_name
@@ -267,6 +268,31 @@ class ProcessTable:
 
     def selection(self):
         return self.live.get(self.selected) or self._retired.get(self.selected)
+
+    def leaders(self, metric, *, held=None):
+        """Rank the latest sample, preserving instances during a press or keyboard focus."""
+        frame = self.latest
+        if not frame:
+            return []
+        cores = frame.get("window_cores")
+
+        def reading(p):
+            if p is None:
+                return None
+            return item_cpu(p, cores, self.normalized) if metric == "cpu" else p[metric]
+
+        if held is not None:
+            # A frozen process view can have an older live map. Resolve against
+            # the current snapshot, including the boot ID and birth tick.
+            live = self.live if frame is self.frame else {
+                identity(frame, p): p for p in frame["processes"]
+            }
+            return [(key, live.get(key), reading(live.get(key))) for key in held]
+        if metric == "cpu" and self.normalized and not cores:
+            return []
+        top = nsmallest(5, (p for p in frame["processes"] if p[metric] is not None),
+                        key=lambda p: (-p[metric], p["pid"]))
+        return [(identity(frame, p), p, reading(p)) for p in top]
 
     def fields(self, i):
         row, key = self.rows[i], self.order[i]

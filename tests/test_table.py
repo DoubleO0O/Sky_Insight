@@ -28,6 +28,44 @@ class TableTests(unittest.TestCase):
         self.t.accept(frame(2, proc(20, 1), proc(10, 60), proc(30, 80)))
         self.assertEqual([(p["pid"], p["cpu"]) for p in self.t.rows], [(20, 1), (10, 60), (30, 80)])
 
+    def test_overview_uses_live_snapshot_and_display_units_during_a_frozen_search(self):
+        self.t.query = "pid:20"
+        self.t.freeze(True)
+        self.t.normalized = True
+        self.t.accept(dict(frame(2, proc(3, 80), proc(9, 120), proc(7, None)), window_cores=4))
+        rows = self.t.leaders("cpu")
+        self.assertEqual([(key, value) for key, _, value in rows],
+                         [(("session", 9, 10), 30), (("session", 3, 10), 20)])
+        self.assertEqual([p["pid"] for _, p, _ in self.t.leaders("rss")], [3, 7, 9])
+        self.assertEqual(self.t.frame["sequence"], 1)
+        self.assertEqual(self.t.selected, ("session", 20, 10))
+
+    def test_overview_never_substitutes_a_reused_pid_or_an_unknown_cpu_denominator(self):
+        row = self.t.leaders("cpu")[0]
+        self.t.accept(frame(2, proc(20, 60, start=11), proc(10, 0)))
+        self.assertNotEqual(row[0], self.t.leaders("cpu")[0][0])
+        self.t.normalized = True
+        self.assertEqual(self.t.leaders("cpu"), [])
+        self.t.normalized = False
+        self.assertEqual([v for _, _, v in self.t.leaders("cpu")], [60, 0])
+
+    def test_held_overview_order_tracks_values_and_departures_even_if_the_table_is_frozen(self):
+        held = [key for key, _, _ in self.t.leaders("cpu")] + [None]
+        self.t.freeze(True)
+        self.t.accept(frame(2, proc(20, 88, start=70), proc(10, 27), proc(8, 91)))
+        results = self.t.leaders("cpu", held=held)
+        self.assertEqual([key for key, _, _ in results], held)
+        self.assertIsNone(results[0][1])
+        self.assertEqual([value for _, _, value in results], [None, 27, None])
+        self.t.accept(frame(1, proc(10, 99), boot="second"))
+        self.assertTrue(all(p is None for _, p, _ in self.t.leaders("rss", held=held)))
+
+    def test_overview_tie_break_and_top_five_are_independent_of_process_pins(self):
+        self.t.toggle_pin()
+        self.t.accept(frame(2, proc(20, 1), *(proc(pid, 2) for pid in reversed(range(2, 9)))))
+        self.assertEqual(self.t.order[0][1], 20)
+        self.assertEqual([key[1] for key, _, _ in self.t.leaders("cpu")], [2, 3, 4, 5, 6])
+
     def test_paused_churn_bounds_departures_without_replacing_selected_or_pinned_rows(self):
         self.t.toggle_pin()
         self.t.select(1)

@@ -15,6 +15,10 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/test_gallery_catalogue.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、组件选择与安装状态、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 从总览查找进程
+
+在专用显示和独立 PID 命名空间运行 `tests/gtk_overview.py`。检查上次搜索没有隐藏“查看全部”中的其他进程，原有锁定、暂停排序和暂停刷新均保持。核对整机 CPU 口径和从排行进入的真实详情。另在按住按钮时替换测试快照的启动时刻，确认同号新实例不会收到旧的查看请求。这个替换只覆盖界面防护，真实 PID 复用须在来宾中另测。
+
 ### 显示设置与退出
 
 `tests/test_preferences.py` 检查字段、未知版本、链接和并发修改保护。在专用桌面运行 `tests/gtk_preferences.py`，按不同场景启动独立进程，临时配置目录随测试创建。X11 需将 `SKY_INSIGHT_TEST_DISPLAY` 设为专用显示，已安装包模式使用 `--installed`、无头 Wayland 和 `SKY_TEST_SESSION=isolated`。截图仅可在隔离会话中生成。

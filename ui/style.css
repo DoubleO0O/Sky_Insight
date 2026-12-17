@@ -69,6 +69,15 @@ popover .options { padding: 10px; }
 .insight flowboxchild { padding: 2px; border-radius: 12px; }
 .insight flowboxchild:hover .metric { border-color: @accent; }
 .history-panel { padding: 14px 16px; }
+.insight button.ranked-process.flat {
+  min-height: 28px; padding: 2px 6px; border: 0; border-radius: 6px;
+  background: transparent; color: @text; font-feature-settings: "tnum";
+}
+.insight button.ranked-process.flat:hover,
+.insight button.ranked-process.flat:focus-visible { background: @tint; color: @text; }
+.insight .spacious button.ranked-process.flat { min-height: 42px; padding: 4px 9px; }
+.insight .spacious .metric { padding: 16px 20px; }
+.insight .spacious .value { font-size: 29px; }
 .section-title { font-weight: 750; font-size: 15px; }
 .insight scale highlight { background: @accent; }
 .insight scale trough { border: 0; background: @line; }

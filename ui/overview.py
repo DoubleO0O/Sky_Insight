@@ -1,7 +1,6 @@
 """An at-a-glance view built from the exact same stream as the live table."""
-from gi.repository import Gtk, Pango
-
 from devices import speed
+from gi.repository import Gtk, Pango
 from groups import task_name
 from history import evidence
 from model import cpu_caption, percent, size, stamp
@@ -12,6 +11,53 @@ COLOURS = {
     "disk_write": (0.82, 0.42, 0.13), "net_down": (0.37, 0.30, 0.78),
     "gpu": (0.08, 0.54, 0.66), "cpu_psi": (0.80, 0.29, 0.40),
 }
+
+
+class RankedProcess:
+    """Keep a pointer press or keyboard focus bound to the displayed instance."""
+
+    def __init__(self, app, position):
+        self.app = app
+        self.key = None
+        self.button = Gtk.Button(sensitive=False)
+        self.button.add_css_class("flat")
+        self.button.add_css_class("ranked-process")
+        self.button.connect("clicked", self.inspect)
+        row = box(spacing=9)
+        self.button.set_child(row)
+        row.append(label(f"{position:02d}", "caption"))
+        self.name = label("—", hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.value = label("", "cpu-cell", align=1)
+        self.arrow = Gtk.Image.new_from_icon_name("go-next-symbolic")
+        self.arrow.add_css_class("caption")
+        for part in (self.name, self.value, self.arrow):
+            row.append(part)
+
+    def interacting(self):
+        states = self.button.get_state_flags()
+        return bool(states & (Gtk.StateFlags.ACTIVE | Gtk.StateFlags.FOCUS_VISIBLE))
+
+    def update(self, key, task, reading):
+        if task:
+            name = f"{task_name(task)}   ·   {task['pid']}"
+        elif key:
+            name = self.name.get_text()
+        else:
+            name = "—"
+        if self.key != key or self.name.get_text() != name:
+            self.name.set_text(name)
+            tip = f"查看进程详情  ·  {name}" if key else None
+            self.name.set_tooltip_text(tip)
+            self.button.update_property([Gtk.AccessibleProperty.LABEL], [tip or "无读数"])
+        self.key = key
+        self.button.set_sensitive(task is not None)
+        self.arrow.set_visible(task is not None)
+        if self.value.get_text() != reading:
+            self.value.set_text(reading)
+
+    def inspect(self, *_):
+        if self.key and self.button.get_sensitive() and self.app.current_page == "overview":
+            self.app.inspect_instance(self.key)
 
 
 class Overview:
@@ -49,33 +95,70 @@ class Overview:
         grid.connect("child-activated", self.open_history)
         self.bottom = box(spacing=12, homogeneous=True)
         self.body.append(self.bottom)
-        self.rows = []
+        self.rows = {}
+        self.order_notes = {}
+        self.large = False
         for metric, heading in (("cpu", "占用 CPU 较多"), ("rss", "占用内存较多")):
-            pane = box(True, 8, "surface")
+            pane = box(True, 3, "surface")
             pane.add_css_class("history-panel")
             header = box()
-            header.append(label(heading, "section-title", hexpand=True))
-            header.append(button("查看全部", lambda _, field=metric: self.open_processes(field)))
+            header.append(label(heading, "section-title", hexpand=True, ellipsize=Pango.EllipsizeMode.END))
+            note = self.order_notes[metric] = label("顺序已固定", "caption", visible=False)
+            header.append(note)
+            header.append(button("查看全部", lambda _, field=metric: self.open_processes(field),
+                                 "清除搜索条件并前往进程表。已暂停的排序和刷新保持不变。"))
             pane.append(header)
-            group = []
-            for i in range(5):
-                row = box(spacing=8)
-                row.append(label(f"{i+1:02d}", "caption"))
-                name = label("—", hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-                number = label("", "cpu-cell", align=1)
-                row.append(name)
-                row.append(number)
-                pane.append(row)
-                group.append((name, number))
-            self.rows.append((metric, group))
+            self.rows[metric] = [RankedProcess(app, i + 1) for i in range(5)]
+            for row in self.rows[metric]:
+                pane.append(row.button)
             self.bottom.append(pane)
         self.alert = label("", "muted", wrap=True)
         self.body.append(self.alert)
-        self.body.append(label("进程按单核 100% 排名。RSS 包含共享页。缺测显示为横线，图表在采样中断处断开。", "caption", wrap=True))
+        self.explanation = label("", "caption", wrap=True)
+        self.body.append(self.explanation)
+
+    def resize(self, width, height):
+        self.bottom.set_orientation(Gtk.Orientation.VERTICAL if width < 650 else Gtk.Orientation.HORIZONTAL)
+        large = width >= 1160 and height >= 890
+        if large == self.large:
+            return
+        self.large = large
+        if large:
+            self.widget.add_css_class("spacious")
+        else:
+            self.widget.remove_css_class("spacious")
+        for card in self.cards.values():
+            card.chart.set_content_height(120 if large else 46)
+            card.widget.set_size_request(234, 164 if large else 97)
 
     def open_processes(self, field):
-        self.app.open_page("tasks")
-        self.app.sort.set_selected(0 if field == "cpu" else 1)
+        app = self.app
+        app.search.set_text("")
+        if app.table.query:
+            app.search_changed(app.search)
+        if not app.table.hold_order:
+            app.process_view.set_selected(0)
+            app.sort.set_selected(0 if field == "cpu" else 1)
+        app.open_page("tasks")
+        if app.table.hold_order:
+            app.notice("排序仍暂停，恢复排序后可切换视图和排序方式。")
+
+    def show_ranking(self, metric, group, table):
+        held = any(row.interacting() for row in group)
+        self.order_notes[metric].set_visible(held)
+        rows = table.leaders(metric, held=[row.key for row in group] if held else None)
+        for i, row in enumerate(group):
+            if i >= len(rows):
+                row.update(None, None, "")
+                continue
+            key, task, value = rows[i]
+            reading = percent(value) if metric == "cpu" else size(value, table.binary)
+            row.update(key, task, reading if task else ("已退出或不可见" if key else ""))
+
+    def invalidate(self):
+        for group in self.rows.values():
+            for row in group:
+                row.button.set_sensitive(False)
 
     def open_history(self, grid, child):
         self.app.history_page.use_archive(None)
@@ -107,17 +190,12 @@ class Overview:
                 limit = max(1, max((v or 0 for v in series), default=1))
                 series = [100*v/limit if v is not None else None for v in series]
             card.update(*readings[metric], series)
-        for metric, group in self.rows:
-            current = sorted((p for p in frame["processes"] if p[metric] is not None),
-                             key=lambda p: (-p[metric],p["pid"]))
-            for i, (name, value) in enumerate(group):
-                if i < len(current):
-                    p = current[i]
-                    name.set_text(f"{task_name(p)}   ·   {p['pid']}")
-                    value.set_text(percent(p["cpu"]) if metric == "cpu" else size(p["rss"], table.binary))
-                else:
-                    name.set_text("—")
-                    value.set_text("")
+        for metric, group in self.rows.items():
+            self.show_ranking(metric, group, table)
+        if self.app.stream_error:
+            self.invalidate()
+        scale = "整机 100%" if table.normalized else "单核 100%"
+        self.explanation.set_text(f"进程 CPU 按{scale}显示。RSS 包含共享页。缺测显示为横线，图表在采样中断处断开。")
         self.timestamp.set_text(f"{stamp(recent[0].wall_ms)} – {stamp(point.wall_ms)}    ·    {len(frame['processes'])} 个进程")
         alerts = evidence(point)
         self.alert.set_text("    ".join(f"{title}  {reading}" for title, reading, _ in alerts)
