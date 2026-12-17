@@ -1,11 +1,9 @@
 """Read-only sensor backend. Run out-of-process so slow drivers cannot block GTK."""
 
-import csv
 import json
 import math
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -13,6 +11,13 @@ from pathlib import Path
 VENDORS = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
 MODES = ("eco", "balanced", "full", "off")
 PCI = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
+RUNTIME = {
+    "active": "活动",
+    "suspended": "休眠",
+    "suspending": "正在休眠",
+    "resuming": "正在唤醒",
+    "unsupported": "电源状态不支持",
+}
 
 
 def text(path):
@@ -40,61 +45,51 @@ def temperature(directory):
     return None
 
 
-def vendor_query(address):
+def vendor_query(address, budget):
     """Only called after full monitoring is explicitly selected."""
-    if not PCI.fullmatch(address) or not Path("/usr/bin/nvidia-smi").is_file():
-        return {}
-    keys = ("busy", "dedicated_used", "dedicated_total", "frequency", "temperature", "watts")
-    fields = "utilization.gpu,memory.used,memory.total,clocks.current.graphics,temperature.gpu,power.draw"
-    try:
-        proc = subprocess.run(
-            [
-                "/usr/bin/nvidia-smi",
-                "-i",
-                address,
-                "--query-gpu=" + fields,
-                "--format=csv,noheader,nounits",
-            ],
-            check=True,
-            capture_output=True,
-            timeout=1.15,
-            text=True,
-            env={"LC_ALL": "C", "PATH": "/usr/bin"},
-        )
-        values = next(csv.reader(proc.stdout.splitlines()))
-    except (subprocess.SubprocessError, OSError, UnicodeError, StopIteration, csv.Error):
-        return {"error": "厂商接口返回失败或超时"}
-    row = {}
-    for key, value in zip(keys, values):
-        try:
-            result = float(value.strip())
-            if math.isfinite(result):
-                row[key] = result * 1024**2 if key.startswith("dedicated_") else result
-        except ValueError:
+    if not Path("/usr/bin/nvidia-smi").is_file():
+        return {"note": "未安装 NVIDIA 计量工具"}
+    if budget <= 0:
+        return {"note": "本轮显卡计量时间已用完"}
+    if __name__ == "__main__" and str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import nvidia
+
+    return nvidia.read(address, budget)
+
+
+def gpu_paths(root):
+    """Also find PCI display devices that have no DRM card (e.g. a sleeping dGPU)."""
+    seen = set()
+    for card in sorted((root / "class/drm").glob("card[0-9]*")):
+        if not re.fullmatch(r"card[0-9]+", card.name):
             continue
-    return row
+        device = card / "device"
+        address = os.path.basename(os.path.realpath(device))
+        if PCI.fullmatch(address):
+            if address in seen:
+                continue
+            seen.add(address)
+        yield card, device, address
+    for device in sorted((root / "bus/pci/devices").glob("*")):
+        if device.name in seen or not PCI.fullmatch(device.name):
+            continue
+        # PCI identity attributes are supplied by the kernel, no vendor library.
+        if (text(device / "class") or "").startswith("0x03"):
+            yield None, device, device.name
 
 
 def gpus(root, mode):
     if mode == "off":
         return []
     devices = []
-    for card in sorted((root / "class/drm").glob("card[0-9]*")):
-        if not re.fullmatch(r"card[0-9]+", card.name):
-            continue
-        device = card / "device"
-        address = os.path.basename(os.path.realpath(device))
+    deadline = time.monotonic() + 1.8
+    for card, device, address in gpu_paths(root):
         state = text(device / "power/runtime_status")
-        label = {
-            "active": "活动",
-            "suspended": "休眠",
-            "suspending": "正在休眠",
-            "resuming": "正在唤醒",
-            "unsupported": "电源状态不支持",
-        }.get(state, "未知")
+        label = RUNTIME.get(state, "未知")
         vendor = VENDORS.get(text(device / "vendor"), "图形设备")
         entry = {
-            "card": card.name,
+            "card": card.name if card else "PCI",
             "vendor": vendor,
             "state": label,
             "pci": address if PCI.fullmatch(address) else None,
@@ -104,9 +99,15 @@ def gpus(root, mode):
             continue
         if vendor == "NVIDIA":
             if mode == "full":
-                entry.update(vendor_query(address))
+                entry.update(vendor_query(address, deadline - time.monotonic()))
+                final = RUNTIME.get(text(device / "power/runtime_status"), "未知")
+                if final != label:
+                    entry["state"] = f"{label} → {final}"
             else:
                 entry["note"] = "完整监控才会加载厂商接口"
+            continue
+        if card is None:
+            entry["note"] = "设备未提供 DRM 计数入口"
             continue
         if vendor not in ("AMD", "Intel"):
             entry["note"] = "驱动未提供已知的计数器"

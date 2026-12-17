@@ -77,7 +77,29 @@ def graphics(hw, binary, processes):
             ("温度", quantity(dev.get("temperature"), "°C"), "驱动温度传感器"),
             ("功率", quantity(dev.get("watts"), "W"), "硬件监控或厂商读数"),
         ]
+        if dev.get("process_note"):
+            rows.append(("厂商进程统计", "—", dev["process_note"]))
         yield name, rows
+        if dev.get("processes"):
+            from nvidia import ENGINES
+
+            counters = []
+            for record in dev["processes"]:
+                key = record["pid"], record["start"]
+                owner = by_owner.get(key, "已退出或不可见")
+                loads = [
+                    f"{ENGINES[field]} {value}%"
+                    for field, value in record["engines"].items()
+                    if field in ENGINES
+                ]
+                counters.append(
+                    (
+                        f"{owner} · {record['pid']}",
+                        "    ".join(loads) or "引擎读数不可用",
+                        "帧缓冲区 " + record.get("framebuffer", "—"),
+                    )
+                )
+            yield "NVIDIA 进程  ·  厂商采样区间，与 DRM 客户端可能重叠", counters
         clients = []
         for client in hw.get("clients", ()):
             if client["device"] != dev.get("pci"):
