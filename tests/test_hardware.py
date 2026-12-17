@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import hardware
-from devices import processor, storage
+from devices import graphics, processor, storage
 from model import cpu_caption
 
 
@@ -75,10 +75,113 @@ class HardwareTests(unittest.TestCase):
     def test_amd_active_status_allows_supported_counters(self):
         self.put(self.card / "vendor", "0x1002")
         self.put(self.card / "power/runtime_status", "active")
+        self.put(self.card / "power/control", "on")
         self.put(self.card / "gpu_busy_percent", "0")
         self.put(self.card / "mem_info_vram_used", "2048")
         entry = hardware.gpus(self.root, "balanced")[0]
         self.assertEqual((entry["busy"], entry["dedicated_used"]), (0, 2048))
+
+    def test_balanced_never_polls_wake_sensitive_counters_on_an_auto_managed_gpu(self):
+        self.put(self.card / "power/runtime_status", "active")
+        self.put(self.card / "mem_info_vram_used", 2048)
+        self.put(self.card / "hwmon/hwmon1/temp1_input", 42000)
+        for vendor in ("0x8086", "0x1002"):
+            self.put(self.card / "vendor", vendor)
+            for control in (None, "auto"):
+                source = self.card / "power/control"
+                if control is None:
+                    source.unlink(missing_ok=True)
+                else:
+                    self.put(source, control)
+                with (
+                    self.subTest(vendor=vendor, control=control),
+                    patch.object(hardware, "text", wraps=hardware.text) as read,
+                ):
+                    entry = hardware.gpus(self.root, "balanced")[0]
+                    accessed = {call.args[0].name for call in read.call_args_list}
+                    self.assertEqual(
+                        accessed
+                        - {
+                            "class",
+                            "vendor",
+                            "runtime_status",
+                            "control",
+                            "mem_info_vram_used",
+                            "mem_info_vram_total",
+                            "mem_info_gtt_used",
+                            "mem_info_gtt_total",
+                        },
+                        set(),
+                    )
+                    self.assertIn("完整监控", entry["note"])
+                    if vendor == "0x1002":
+                        self.assertEqual(entry["dedicated_used"], 2048)
+
+    def test_intel_actual_and_requested_clocks_are_independent_in_both_drivers(self):
+        self.put(self.card / "vendor", "0x8086")
+        self.put(self.card / "power/runtime_status", "active")
+        for base, actual, requested in (
+            (self.card.parent, "gt_act_freq_mhz", "gt_cur_freq_mhz"),
+            (self.card.parent / "gt/gt0", "rps_act_freq_mhz", "rps_cur_freq_mhz"),
+            (self.card / "tile0/gt0/freq0", "act_freq", "cur_freq"),
+        ):
+            with self.subTest(source=requested):
+                self.put(base / requested, 1400)
+                entry = hardware.gpus(self.root, "full")[0]
+                self.assertIsNone(entry.get("frequency"))
+                self.assertEqual(entry["requested_frequency"], 1400)
+                self.put(base / actual, 900)
+                entry = hardware.gpus(self.root, "full")[0]
+                self.assertEqual(entry["frequency"], 900)
+                rows = next(graphics({"cards": [entry]}, True, []))[1]
+                labels = {name: value for name, value, _ in rows}
+                self.assertEqual(labels["实际频率"], "900 MHz")
+                self.assertEqual(labels["请求频率"], "1400 MHz")
+                (base / requested).unlink()
+                (base / actual).unlink()
+
+    def test_intel_balanced_mode_defers_runtime_pm_even_when_last_state_was_active(self):
+        self.put(self.card / "vendor", "0x8086")
+        self.put(self.card / "power/runtime_status", "active")
+        self.put(self.card / "power/control", "on")
+        self.put(self.card / "tile0/gt0/freq0/cur_freq", 1700)
+        self.put(self.card / "tile0/gt0/freq0/act_freq", 1150)
+        with patch.object(hardware, "number", side_effect=AssertionError("unsafe access")):
+            self.assertIn("完整监控", hardware.gpus(self.root, "balanced")[0]["note"])
+
+    def test_no_hardware_access_for_unknown_or_sleeping_devices_in_default_modes(self):
+        for vendor in ("0x1002", "0x8086", "0x10de"):
+            self.put(self.card / "vendor", vendor)
+            for status in ("suspending", "suspended", "resuming", "unsupported", "unknown"):
+                self.put(self.card / "power/runtime_status", status)
+                for mode in ("eco", "balanced"):
+                    with (
+                        self.subTest(vendor=vendor, mode=mode, status=status),
+                        patch.object(hardware, "number", side_effect=AssertionError("sensor")),
+                        patch.object(hardware, "vendor_query", side_effect=AssertionError("vendor")),
+                    ):
+                        entry = hardware.gpus(self.root, mode)[0]
+                        self.assertIsNone(entry.get("busy"))
+                        self.assertIsNone(entry.get("temperature"))
+
+    def test_full_amd_mode_preserves_zero_and_discards_faulted_temperature(self):
+        self.put(self.card / "vendor", "0x1002")
+        self.put(self.card / "power/runtime_status", "active")
+        self.put(self.card / "power/control", "auto")
+        self.put(self.card / "gpu_busy_percent", 0)
+        chip = self.card / "hwmon/hwmon3"
+        self.put(chip / "freq1_input", 950_000_000)
+        self.put(chip / "temp1_input", 0)
+        self.put(chip / "power1_average", 4_820_000)
+        entry = hardware.gpus(self.root, "full")[0]
+        self.assertEqual(
+            (entry["busy"], entry["frequency"], entry["temperature"], entry["watts"]), (0, 950, 0, 4.82)
+        )
+        self.put(chip / "temp1_fault", 1)
+        self.assertIsNone(hardware.gpus(self.root, "full")[0]["temperature"])
+        self.put(chip / "temp1_fault", 0)
+        self.put(chip / "temp1_enable", 0)
+        self.assertIsNone(hardware.gpus(self.root, "full")[0]["temperature"])
 
     def test_fallback_preserves_noncontiguous_core_ids_after_long_records(self):
         from unittest.mock import mock_open

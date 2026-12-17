@@ -39,10 +39,26 @@ def number(path, divisor=1):
 
 def temperature(directory):
     for path in sorted(directory.glob("hwmon/hwmon*/temp1_input")):
+        if number(path.with_name("temp1_fault")) == 1 or number(path.with_name("temp1_enable")) == 0:
+            continue
         v = number(path, 1000)
-        if v is not None:
+        if v is not None and -273.15 <= v <= 250:
             return v
     return None
+
+
+def intel_clocks(card, device):
+    # Both i915 and Xe expose the driver's request separately from the
+    # resolved hardware frequency. Keep the two readings on one GT.
+    for actual, requested in (
+        (card / "gt/gt0/rps_act_freq_mhz", card / "gt/gt0/rps_cur_freq_mhz"),
+        (device / "tile0/gt0/freq0/act_freq", device / "tile0/gt0/freq0/cur_freq"),
+        (card / "gt_act_freq_mhz", card / "gt_cur_freq_mhz"),
+    ):
+        values = tuple(number(path) for path in (actual, requested))
+        if any(value is not None for value in values):
+            return tuple(value if value is not None and value >= 0 else None for value in values)
+    return None, None
 
 
 def vendor_query(address, budget):
@@ -112,26 +128,33 @@ def gpus(root, mode):
         if vendor not in ("AMD", "Intel"):
             entry["note"] = "驱动未提供已知的计数器"
             continue
+        if vendor == "AMD":
+            # Memory manager counters do not query the SMU sensor interface.
+            entry.update(
+                dedicated_used=number(device / "mem_info_vram_used"),
+                dedicated_total=number(device / "mem_info_vram_total"),
+                shared_used=number(device / "mem_info_gtt_used"),
+                shared_total=number(device / "mem_info_gtt_total"),
+            )
+        if mode != "full" and (vendor == "Intel" or text(device / "power/control") != "on"):
+            # A previously active device can suspend between reads. Xe clock
+            # attributes take a runtime PM reference and AMD sensor reads can
+            # restart the autosuspend delay. Only full mode opts in to this.
+            entry["note"] = "为避免影响节能，可能唤醒设备或延后休眠的读数仅在完整监控中采集"
+            continue
         busy = number(device / "gpu_busy_percent")
         entry.update(
             busy=busy if busy is not None and 0 <= busy <= 100 else None,
-            dedicated_used=number(device / "mem_info_vram_used"),
-            dedicated_total=number(device / "mem_info_vram_total"),
-            shared_used=number(device / "mem_info_gtt_used"),
-            shared_total=number(device / "mem_info_gtt_total"),
             temperature=temperature(device),
+            frequency=None,
         )
-        paths = [
-            card / "gt_cur_freq_mhz",
-            card / "gt/gt0/rps_cur_freq_mhz",
-            device / "tile0/gt0/freq0/cur_freq",
-        ]
-        entry["frequency"] = next((v for path in paths if (v := number(path)) is not None), None)
+        if vendor == "Intel":
+            entry["frequency"], entry["requested_frequency"] = intel_clocks(card, device)
         for path in device.glob("hwmon/hwmon*"):
             entry["watts"] = number(path / "power1_average", 1_000_000)
             if entry["watts"] is None:
                 entry["watts"] = number(path / "power1_input", 1_000_000)
-            if entry["frequency"] is None:
+            if vendor == "AMD" and entry["frequency"] is None:
                 entry["frequency"] = number(path / "freq1_input", 1_000_000)
     return devices
 

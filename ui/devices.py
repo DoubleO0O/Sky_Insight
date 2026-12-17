@@ -79,10 +79,18 @@ def graphics(hw, binary, processes):
             ("GPU 忙碌", percent(dev.get("busy")), "驱动提供的设备利用率"),
             ("专用显存", memory_pair("dedicated"), "已用 / 总量"),
             ("共享区域", memory_pair("shared"), "GTT 已用 / 总量，不代表独占物理内存"),
-            ("频率", quantity(dev.get("frequency"), "MHz", 0), "当前可用的图形时钟"),
+            ("实际频率", quantity(dev.get("frequency"), "MHz", 0), "驱动报告的图形时钟"),
             ("温度", quantity(dev.get("temperature"), "°C"), "驱动温度传感器"),
             ("功率", quantity(dev.get("watts"), "W"), "硬件监控或厂商读数"),
         ]
+        if "requested_frequency" in dev:
+            rows.append(
+                (
+                    "请求频率",
+                    quantity(dev["requested_frequency"], "MHz", 0),
+                    "驱动请求值，硬件实际运行频率可能不同",
+                )
+            )
         if dev.get("process_note"):
             rows.append(("厂商进程统计", "—", dev["process_note"]))
         yield name, rows
