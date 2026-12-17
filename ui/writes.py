@@ -1,6 +1,6 @@
 """Let local writes finish without blocking GTK or silently timing out."""
 
-from gi.repository import GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk
 from widgets import box, button, label
 
 
@@ -48,7 +48,10 @@ class PendingWrites:
 
     def update(self):
         names = "、".join(dict.fromkeys(self.active.values()))
-        self.detail.set_text(f"正在保存{names}。现在关闭可能会丢失尚未写入的数据。")
+        detail = f"正在保存{names}。现在关闭可能会丢失尚未写入的数据。"
+        if "登录设置" in self.active.values():
+            detail += "下次登录可能继续使用原来的记录设置。"
+        self.detail.set_text(detail)
 
     def show(self, title=None, error=None):
         self.timer = None
@@ -85,8 +88,16 @@ class PendingWrites:
         window.set_child(area)
         window.set_default_widget(stay)
         window.connect("close-request", self.cancel)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.key_pressed)
+        window.add_controller(keys)
         window.present()
         stay.grab_focus()
+
+    def key_pressed(self, _, key, *_args):
+        if key == Gdk.KEY_Escape:
+            return self.cancel()
+        return False
 
     def cancel(self, *_):
         self.failed = False

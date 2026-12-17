@@ -494,13 +494,16 @@ class Monitor(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def quit_completely(self):
-        self.keep = False
+        if self.keep:
+            self.record.background.stop()
         if self.window:
             self.window.close()
 
     def on_close(self, *args):
-        if not self.emergency and self.writes.defer_close():
-            return True
+        if not self.emergency:
+            self.record.drain()
+            if self.writes.defer_close():
+                return True
         if self.keep and self.feed and self.feed.child.poll() is None:
             self.begin_transfer()
             return True

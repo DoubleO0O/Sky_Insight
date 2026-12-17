@@ -1,8 +1,8 @@
 """Visible consent and session controls for in-memory background sampling."""
 
+import time
 from pathlib import Path
 from threading import Thread
-import time
 
 from gi.repository import Gio, GLib
 from login import SERVICE, Login, LoginError
@@ -73,6 +73,7 @@ def remote(stop=False, *, sampling=False):
             return 1 if sampling else 0
         if sampling:
             import json
+
             from health import validate
             if not states or not validate(states[0]):
                 print("尚无有效采样状态")
@@ -163,8 +164,10 @@ class Background:
 
     def configure_login(self, requested=None):
         self.startup.set_sensitive(False)
+        finish = self.app.writes.begin("登录设置") if requested is not None else None
 
         def work():
+            error = None
             try:
                 installed = (Path("/usr/lib/systemd/user") / SERVICE).is_file()
                 if requested is not None:
@@ -178,20 +181,33 @@ class Background:
                 available = active or (installed and self.session)
             except (LoginError, OSError) as exc:
                 message = str(exc) if isinstance(exc, LoginError) else "无法读写登录设置，请检查配置目录。"
-                active, available = False, False
-            GLib.idle_add(self.login_ready, active, available, message)
+                message += " 尚未确认登录时是否记录，请重新核对。"
+                error = message
+                active, available = None, True
+            GLib.idle_add(self.login_ready, active, available, message, finish, error)
 
-        Thread(target=work, name="sky-login", daemon=True).start()
+        try:
+            Thread(target=work, name="sky-login", daemon=True).start()
+        except RuntimeError:
+            error = "无法启动登录设置任务，请稍后再试。"
+            self.login_ready(None, True, error, finish, error)
 
-    def login_ready(self, active, available, message):
+    def login_ready(self, active, available, message, finish, error):
+        if finish:
+            finish(error)
         if not self.record.closed:
             self.at_login = active
             self.info.set_text(message)
-            self.startup.set_label("取消登录记录" if active else "登录时记录")
+            if active is None:
+                self.startup.set_label("重新核对登录设置")
+            else:
+                self.startup.set_label("取消登录记录" if active else "登录时记录")
             self.startup.set_sensitive(available)
 
     def toggle_login(self, *_):
-        if self.at_login:
+        if self.at_login is None:
+            self.configure_login()
+        elif self.at_login:
             self.configure_login(False)
         else:
             self.record.ask("允许登录后自动记录？",

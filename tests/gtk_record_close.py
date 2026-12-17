@@ -32,12 +32,13 @@ resume = threading.Event()
 errors = []
 append = Archive.append
 accepted = []
+slow = "--slow" in sys.argv
 
 
 def delayed_write(archive, point):
     accepted.append(point)
     entered.set()
-    if not resume.wait(5):
+    if not resume.wait(12):
         raise TimeoutError("GTK stopped processing events while closing")
     append(archive, point)
 
@@ -59,8 +60,15 @@ def steps(root):
     assert entered.is_set() and writer.active, writer.status()
     assert not writer.written and len(accepted) == 1
     print("TEST close while first real sample awaits SQLite", flush=True)
-    GLib.timeout_add(300, resume.set)
+    GLib.timeout_add(5200 if slow else 300, resume.set)
     app.quit_completely()
+    if slow:
+        # Exercise the former four-second cutoff and the actual slow-write UI.
+        yield 4400
+        assert app.window and app.writes.prompt and app.writes.prompt.get_mapped()
+        assert writer.thread.is_alive() and not writer.active
+        assert app.table.frame["sequence"] > accepted[0].seq
+        print("PASS slow storage prompt visible, foreground sampler responsive", flush=True)
 
 
 def advance():

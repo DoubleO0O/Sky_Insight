@@ -348,21 +348,26 @@ class Dashboard:
         self.data["windows"] = [[profiles.index(w.profile), w.mode] for w in self.windows]
         data = deepcopy(self.data)
         self.save_button.set_sensitive(False)
+        finish = self.app.writes.begin("监控屏布局")
 
         def work():
-            message = "已保存布局和当前窗口设置。"
+            message = None
             try:
                 self.file.save(data)
             except (OSError, LayoutError) as error:
                 message = str(error) if isinstance(error, LayoutError) else "保存失败，请检查配置目录权限和空间。"
-            GLib.idle_add(self.saved, message)
+            GLib.idle_add(self.saved, finish, message)
 
-        Thread(target=work, name="sky-screens-save", daemon=True).start()
+        try:
+            Thread(target=work, name="sky-screens-save", daemon=True).start()
+        except RuntimeError:
+            self.saved(finish, "无法启动保存任务，请稍后再试。")
 
-    def saved(self, message):
+    def saved(self, finish, message):
+        finish(message)
         if not self.closed:
             self.save_button.set_sensitive(True)
-            self.message.set_text(message)
+            self.message.set_text(message or "已保存布局和当前窗口设置。")
 
     def refresh(self, *, force=False):
         if self.app.current_page == "dashboard":

@@ -1,7 +1,6 @@
 """The archive is opt-in and never opened while constructing the window."""
 
 import sqlite3
-import time
 from pathlib import Path
 from threading import Thread
 
@@ -33,6 +32,7 @@ class RecordView:
         self.app = app
         self.root = default_folder()
         self.recorder = None
+        self.draining = None
         self.loading = False
         self.page = None
         self.closed = False
@@ -295,7 +295,7 @@ class RecordView:
                 ):
                     self.result.set_text("记录选择已改变，请重新打开并确认清除")
                     return
-                self.run(lambda: clear(root, page.proof))
+                self.run(lambda: clear(root, page.proof), clearing=True)
 
             self.ask(
                 "清除整个记录库？",
@@ -306,24 +306,30 @@ class RecordView:
                 confirmed,
             )
 
-    def run(self, operation):
+    def run(self, operation, *, clearing=False):
         if self.loading:
             return
         self.loading = True
         self.refresh()
         self.result.set_text("正在核对记录…")
+        finish = self.app.writes.begin("记录库变更") if clearing else None
 
         def work():
             try:
                 value = operation()
             except (OSError, ValueError, sqlite3.Error, ArchiveError) as error:
                 value = explain(error)
-            GLib.idle_add(self.complete, value)
+            GLib.idle_add(self.complete, value, finish)
 
-        Thread(target=work, name="sky-archive-read", daemon=True).start()
+        try:
+            Thread(target=work, name="sky-archive-read", daemon=True).start()
+        except RuntimeError:
+            self.complete("无法启动记录任务，请稍后再试。", finish)
 
-    def complete(self, value):
+    def complete(self, value, finish):
         self.loading = False
+        if finish:
+            finish(value if isinstance(value, str) else None)
         if self.closed:
             return GLib.SOURCE_REMOVE
         if isinstance(value, str):
@@ -354,20 +360,28 @@ class RecordView:
         self.app.history_page.use_archive(None)
         self.app.open_page("history")
 
+    def drain(self):
+        """Stop accepting samples, then wait asynchronously for this writer only."""
+        recorder = self.recorder
+        if not recorder or recorder is self.draining or not recorder.thread.is_alive():
+            return
+        recorder.stop()
+        self.draining = recorder
+        finish = self.app.writes.begin("长期记录")
+
+        def flushed():
+            if recorder.thread.is_alive():
+                return GLib.SOURCE_CONTINUE
+            if self.draining is recorder:
+                self.draining = None
+            finish(recorder.status() if recorder.failure else None)
+            return GLib.SOURCE_REMOVE
+
+        GLib.timeout_add(50, flushed)
+
     def close(self):
         self.closed = True
         if self.confirmation:
             self.confirmation.cancel()
         if self.recorder:
             self.recorder.stop()
-            if self.recorder.thread.is_alive():
-                self.app.hold()
-                deadline = time.monotonic() + 4
-
-                def flushed():
-                    if self.recorder.thread.is_alive() and time.monotonic() < deadline:
-                        return GLib.SOURCE_CONTINUE
-                    self.app.release()
-                    return GLib.SOURCE_REMOVE
-
-                GLib.timeout_add(50, flushed)
