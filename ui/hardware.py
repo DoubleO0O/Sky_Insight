@@ -1,5 +1,6 @@
 """Read-only sensor backend. Run out-of-process so slow drivers cannot block GTK."""
 
+import errno
 import json
 import math
 import os
@@ -37,13 +38,43 @@ def number(path, divisor=1):
         return None
 
 
+def sensor_value(path, divisor=1, minimum=None, maximum=None):
+    """An absent optional flag is different from a flag we could not read."""
+    channel = path.name.rsplit("_", 1)[0]
+    try:
+        for suffix, invalid, reason in (("_enable", "0", "已停用"), ("_fault", "1", "传感器故障")):
+            try:
+                with path.with_name(channel + suffix).open("r", encoding="ascii") as flag:
+                    state = flag.read(64).strip()
+            except FileNotFoundError:
+                continue
+            if state not in ("0", "1"):
+                return None, "传感器状态未知"
+            if state == invalid:
+                return None, reason
+        with path.open("r", encoding="ascii") as source:
+            raw = source.read(64).strip()
+        if not re.fullmatch(r"[+-]?[0-9]{1,20}", raw):
+            return None, "读数格式无效"
+        value = int(raw) / divisor
+    except PermissionError:
+        return None, "读取权限不足"
+    except FileNotFoundError:
+        return None, "读数已消失"
+    except OSError as exc:
+        return None, "暂无读数" if exc.errno == errno.ENODATA else "读取失败"
+    except UnicodeError:
+        return None, "读数格式无效"
+    if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+        return None, "读数超出范围"
+    return value, None
+
+
 def temperature(directory):
     for path in sorted(directory.glob("hwmon/hwmon*/temp1_input")):
-        if number(path.with_name("temp1_fault")) == 1 or number(path.with_name("temp1_enable")) == 0:
-            continue
-        v = number(path, 1000)
-        if v is not None and -273.15 <= v <= 250:
-            return v
+        value, _ = sensor_value(path, 1000, -273.15, 250)
+        if value is not None:
+            return value
     return None
 
 
@@ -150,12 +181,16 @@ def gpus(root, mode):
         )
         if vendor == "Intel":
             entry["frequency"], entry["requested_frequency"] = intel_clocks(card, device)
-        for path in device.glob("hwmon/hwmon*"):
-            entry["watts"] = number(path / "power1_average", 1_000_000)
-            if entry["watts"] is None:
-                entry["watts"] = number(path / "power1_input", 1_000_000)
+        for path in sorted(device.glob("hwmon/hwmon*")):
+            if entry.get("watts") is None:
+                for field in ("power1_average", "power1_input"):
+                    watts, _ = sensor_value(path / field, 1_000_000)
+                    if watts is not None:
+                        entry["watts"] = watts
+                        entry["power_kind"] = "平均" if field.endswith("_average") else "瞬时"
+                        break
             if vendor == "AMD" and entry["frequency"] is None:
-                entry["frequency"] = number(path / "freq1_input", 1_000_000)
+                entry["frequency"], _ = sensor_value(path / "freq1_input", 1_000_000, 0)
     return devices
 
 
@@ -165,10 +200,13 @@ def power(root):
         kind = text(node / "type")
         entry = {"name": node.name, "type": kind, "online": number(node / "online")}
         if kind == "Battery":
+            if number(node / "present") == 0:
+                values.append(dict(entry, present=False))
+                continue
             health = None
             for prefix in ("energy", "charge"):
                 full, design = number(node / (prefix + "_full")), number(node / (prefix + "_full_design"))
-                if full is not None and design and design > 0:
+                if full is not None and full >= 0 and design and design > 0:
                     health = 100 * full / design
                     break
             watts = number(node / "power_now", 1_000_000)
@@ -179,9 +217,10 @@ def power(root):
                 )
                 if current is not None and voltage is not None:
                     watts = current * voltage
-            entry.update(
-                capacity=number(node / "capacity"), status=text(node / "status"), health=health, watts=watts
-            )
+            capacity = number(node / "capacity")
+            if capacity is not None and not 0 <= capacity <= 100:
+                capacity = None
+            entry.update(capacity=capacity, status=text(node / "status"), health=health, watts=watts)
         values.append(entry)
     return values
 
@@ -200,14 +239,30 @@ def sensors(root, mode):
         driver = text(node / "name") or node.name
         if driver.lower() in ("amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"):
             continue
-        for key, unit, divisor in (("temp", "°C", 1000), ("fan", "RPM", 1), ("power", "W", 1e6)):
-            for file in sorted(node.glob(key + "[0-9]*_input")):
-                prefix = file.name.removesuffix("_input")
-                name = text(node / (prefix + "_label")) or prefix
-                result = number(file, divisor)
-                if number(node / (prefix + "_fault")) == 1:
-                    result = None
-                values.append({"chip": driver, "name": name, "unit": unit, "value": result})
+        for key, attribute, unit, divisor, low, high in (
+            ("temp", "input", "°C", 1000, -273.15, 250),
+            ("fan", "input", "RPM", 1, 0, None),
+            ("power", "input", "W", 1_000_000, None, None),
+            ("power", "average", "W", 1_000_000, None, None),
+        ):
+            for file in sorted(node.glob(f"{key}[0-9]*_{attribute}")):
+                prefix = file.name.rsplit("_", 1)[0]
+                if not re.fullmatch(key + r"[0-9]+", prefix):
+                    continue
+                result, reason = sensor_value(file, divisor, low, high)
+                row = {
+                    "chip": driver,
+                    "name": text(node / (prefix + "_label")) or prefix,
+                    "source": file.name,
+                    "unit": unit,
+                    "value": result,
+                    "reason": reason,
+                }
+                if attribute == "average" and result is not None:
+                    interval = number(node / (prefix + "_average_interval"))
+                    if interval and interval > 0:
+                        row["interval_ms"] = interval
+                values.append(row)
     return values
 
 

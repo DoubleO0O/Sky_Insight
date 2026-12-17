@@ -81,7 +81,7 @@ def graphics(hw, binary, processes):
             ("共享区域", memory_pair("shared"), "GTT 已用 / 总量，不代表独占物理内存"),
             ("实际频率", quantity(dev.get("frequency"), "MHz", 0), "驱动报告的图形时钟"),
             ("温度", quantity(dev.get("temperature"), "°C"), "驱动温度传感器"),
-            ("功率", quantity(dev.get("watts"), "W"), "硬件监控或厂商读数"),
+            ("功率", quantity(dev.get("watts"), "W"), dev.get("power_kind", "厂商") + "读数"),
         ]
         if "requested_frequency" in dev:
             rows.append(
@@ -209,6 +209,9 @@ def network(system, binary, bits):
 def sensors(hw):
     for d in hw.get("power", ()):
         if d["type"] == "Battery":
+            if d.get("present") is False:
+                yield d["name"], [("电池", "未安装", "设备报告电池不在位")]
+                continue
             yield (
                 d["name"],
                 [
@@ -223,9 +226,17 @@ def sensors(hw):
     rows = []
     for s in hw.get("sensors", ()):
         reading = quantity(s["value"], s["unit"], 0 if s["unit"] == "RPM" else 1)
-        rows.append(
-            (s["name"], reading, s["chip"] if s["value"] is not None else s["chip"] + " · 传感器不可用")
-        )
+        source = s.get("source", "")
+        note = [s["chip"]]
+        if source:
+            note.append(source)
+        if source.startswith("power"):
+            note.append("平均" if source.endswith("_average") else "瞬时")
+            if s.get("interval_ms"):
+                note.append(f"{s['interval_ms']:g} ms")
+        if s["value"] is None:
+            note.append(s.get("reason") or "传感器不可用")
+        rows.append((s["name"], reading, " · ".join(note)))
     if rows:
         yield "温度、风扇与功率", rows
 

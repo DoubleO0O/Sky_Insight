@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import hardware
-from devices import graphics, processor, storage
+from devices import graphics, processor, sensors, storage
 from model import cpu_caption
 
 
@@ -96,6 +96,7 @@ class HardwareTests(unittest.TestCase):
                 with (
                     self.subTest(vendor=vendor, control=control),
                     patch.object(hardware, "text", wraps=hardware.text) as read,
+                    patch.object(hardware, "sensor_value", side_effect=AssertionError("sensor")),
                 ):
                     entry = hardware.gpus(self.root, "balanced")[0]
                     accessed = {call.args[0].name for call in read.call_args_list}
@@ -158,6 +159,7 @@ class HardwareTests(unittest.TestCase):
                     with (
                         self.subTest(vendor=vendor, mode=mode, status=status),
                         patch.object(hardware, "number", side_effect=AssertionError("sensor")),
+                        patch.object(hardware, "sensor_value", side_effect=AssertionError("hwmon")),
                         patch.object(hardware, "vendor_query", side_effect=AssertionError("vendor")),
                     ):
                         entry = hardware.gpus(self.root, mode)[0]
@@ -182,6 +184,22 @@ class HardwareTests(unittest.TestCase):
         self.put(chip / "temp1_fault", 0)
         self.put(chip / "temp1_enable", 0)
         self.assertIsNone(hardware.gpus(self.root, "full")[0]["temperature"])
+
+    def test_graphics_uses_enabled_power_channels_without_losing_a_real_zero(self):
+        self.put(self.card / "vendor", "0x1002")
+        self.put(self.card / "power/runtime_status", "active")
+        first = self.card / "hwmon/hwmon1"
+        second = self.card / "hwmon/hwmon2"
+        self.put(first / "power1_average", 12_000_000)
+        self.put(first / "power1_input", 11_000_000)
+        self.put(first / "power1_enable", 0)
+        self.put(second / "power1_input", 0)
+        self.put(self.card / "hwmon/hwmon3/name", "other")
+        entry = hardware.gpus(self.root, "full")[0]
+        self.assertEqual((entry["watts"], entry["power_kind"]), (0, "瞬时"))
+        self.put(first / "power1_enable", 1)
+        entry = hardware.gpus(self.root, "full")[0]
+        self.assertEqual((entry["watts"], entry["power_kind"]), (12, "平均"))
 
     def test_fallback_preserves_noncontiguous_core_ids_after_long_records(self):
         from unittest.mock import mock_open
@@ -215,6 +233,117 @@ class HardwareTests(unittest.TestCase):
         data = hardware.sensors(self.root, "balanced")
         self.assertEqual(next(row for row in data if row["unit"] == "°C")["value"], 34.5)
         self.assertIsNone(next(row for row in data if row["unit"] == "RPM")["value"])
+
+    def test_absent_pack_and_invalid_capacity_do_not_report_a_charge(self):
+        battery = self.root / "class/power_supply/BAT0"
+        for key, value in {
+            "type": "Battery",
+            "present": 0,
+            "capacity": 90,
+            "status": "Charging",
+            "energy_full": 46000,
+            "energy_full_design": 49000,
+            "power_now": 5000000,
+        }.items():
+            self.put(battery / key, value)
+        row = hardware.power(self.root)[0]
+        self.assertIsNone(row.get("capacity"))
+        self.assertIsNone(row.get("health"))
+        self.assertIsNone(row.get("watts"))
+        self.assertIn("未安装", str(list(sensors({"power": [row]}))))
+        self.put(battery / "present", 1)
+        self.put(battery / "energy_full", -1)
+        self.put(battery / "charge_full", 105)
+        self.put(battery / "charge_full_design", 100)
+        for level in (-1, 0, 100, 101):
+            with self.subTest(level=level):
+                self.put(battery / "capacity", level)
+                row = hardware.power(self.root)[0]
+                self.assertEqual(row["capacity"], level if 0 <= level <= 100 else None)
+                self.assertEqual(row["health"], 105)
+                self.assertEqual(row["watts"], 5)
+
+    def test_hwmon_faults_disabled_inputs_and_zero_fans_are_distinct(self):
+        chip = self.root / "class/hwmon/hwmon1"
+        for key, value in {
+            "name": "coretemp",
+            "temp1_input": 92000,
+            "temp1_enable": 0,
+            "fan1_input": 720,
+            "fan1_fault": 1,
+            "fan2_input": 0,
+            "fan3_input": -2,
+            "temp2_input": -2500,
+            "temp3_input": 320000,
+            "temp4_aux_input": 99000,
+        }.items():
+            self.put(chip / key, value)
+        reads = []
+        original = Path.open
+
+        def record(path, *args, **kwargs):
+            reads.append(path.name)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", record):
+            data = hardware.sensors(self.root, "balanced")
+        self.assertNotIn("temp1_input", reads)
+        self.assertNotIn("fan1_input", reads)
+        by_name = {r["name"]: r for r in data}
+        self.assertNotIn("temp4_aux", by_name)
+        self.assertEqual(by_name["fan2"]["value"], 0)
+        self.assertEqual(by_name["temp2"]["value"], -2.5)
+        for name in ("temp1", "fan1", "fan3", "temp3"):
+            self.assertIsNone(by_name[name]["value"])
+        rendered = {k: (v, note) for k, v, note in next(sensors({"sensors": data}))[1]}
+        self.assertIn("已停用", rendered["temp1"][1])
+        self.assertIn("故障", rendered["fan1"][1])
+        self.assertEqual(rendered["fan2"][0], "0 RPM")
+        self.assertIn("范围", rendered["fan3"][1])
+
+    def test_hwmon_access_refusal_and_invalid_flags_cannot_be_read_as_healthy(self):
+        chip = self.root / "class/hwmon/hwmon4"
+        for key in ("fan1_input", "fan2_input", "fan3_input"):
+            self.put(chip / key, 1000)
+        self.put(chip / "fan2_fault", "bad")
+        original = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path.name in ("fan1_input", "fan3_enable"):
+                raise PermissionError()
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", denied):
+            data = hardware.sensors(self.root, "balanced")
+        self.assertEqual([r["value"] for r in data], [None] * 3)
+        warnings = {r["name"]: r["reason"] for r in data}
+        self.assertIn("权限", warnings["fan1"])
+        self.assertIn("状态", warnings["fan2"])
+        self.assertIn("权限", warnings["fan3"])
+
+    def test_power_channels_distinguish_average_and_instantaneous_watts(self):
+        chip = self.root / "class/hwmon/hwmon1"
+        self.put(chip / "name", "testchip")
+        self.put(chip / "power1_input", 0)
+        self.put(chip / "power1_average", 1750000)
+        self.put(chip / "power1_average_interval", 250)
+        self.put(chip / "power1_label", "CPU")
+        self.put(chip / "power2_average", 12500000)
+        self.put(chip / "power3_average", 9900000)
+        self.put(chip / "power3_enable", 0)
+        data = hardware.sensors(self.root, "eco")
+        readings = {row["source"]: row for row in data}
+        self.assertEqual(
+            set(readings), {"power1_input", "power1_average", "power2_average", "power3_average"}
+        )
+        self.assertEqual(readings["power1_input"]["value"], 0)
+        self.assertEqual(readings["power1_average"]["value"], 1.75)
+        self.assertEqual(readings["power2_average"]["value"], 12.5)
+        self.assertIsNone(readings["power3_average"]["value"])
+        rendered = str(list(sensors({"sensors": data})))
+        self.assertIn("瞬时", rendered)
+        self.assertIn("平均", rendered)
+        self.assertIn("250 ms", rendered)
 
     def test_drm_units_and_identity(self):
         data = hardware.drm_record(
