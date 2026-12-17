@@ -11,10 +11,13 @@
 | Python | 3.14.10-1 | PSF-2.0 | 界面、交互状态 |
 | SQLite | 由 Python 标准库 sqlite3 调用 | 公共领域 | 可选的单用户本地长期记录 |
 | GTK4 | 4.24.2-1 | LGPL-2.1-or-later | 原生窗口、控件、输入和无障碍 |
+| adobe-source-han-sans-cn-fonts | 2.005-2 | OFL-1.1-RFN | 为普通和应急窗口提供简体中文字形 |
 | python-gobject | 3.58.2-1 | LGPL-2.1-or-later | GTK 与 GIO 类型绑定 |
 | python-cairo | 1.29.2-1 | LGPL-2.1 或 MPL | 趋势图 |
 | Rust | 1.100.1-1 | Apache-2.0 或 MIT | 编译器和 Cargo |
 | glibc | 2.44 系列 | LGPL-2.1-or-later 等 | Linux 系统接口 |
+
+安装包通过 Arch 依赖引入[思源黑体](https://github.com/adobe-fonts/source-han-sans)。此版本下载约 44 MB，安装约 59 MB。软件包只包含字体和许可文件，无需更改用户的字体配置。应用仍使用 GTK 的系统字体选择。仅有西文字体时，关键操作和风险提示可能显示成方框。
 
 ## Rust 锁定依赖
 

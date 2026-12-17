@@ -15,6 +15,10 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/test_gallery_catalogue.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、组件选择与安装状态、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 中文桌面的安装检查
+
+准备只含基本西文字体的干净桌面。确认安装前中文标签有缺字，再让 pacman 解析本包的依赖并安装。核对安装的字体包，分别从普通和应急入口启动。在专用 Wayland 来宾运行 `tests/gtk_chinese.py --installed`，用 Pango 检查安装目录中界面代码使用的汉字在常规和粗体下均无缺字。另查看窄窗和分数缩放截图，确认操作名称可读。仅在已有中文字体的开发桌面运行检查不足以证明依赖齐全。
+
 ### 压力事件回放
 
 在隔离的 GTK 显示上运行 `tests/gtk_history_events.py`。使用固定数据核对事件按钮、曲线、时间、读数、进程顺序和单位。先搜索一个无关进程，再点击“查看峰值”，确认曲线重新可见、旧筛选清空，原导出选区仍在。另测单进程超过 100%、传感器时间与采样时间不同、同类事件由不同指标触发。

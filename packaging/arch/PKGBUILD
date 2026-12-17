@@ -7,10 +7,10 @@ options=('!debug')
 pkgdesc='Native system and process monitor for Linux desktops'
 arch=('x86_64')
 url='https://github.com/DoubleO0O/Sky_Insight'
-depends=('glibc' 'gcc-libs' 'gtk4>=4.12' 'python>=3.11' 'python-gobject' 'python-cairo' 'sqlite')
+depends=('glibc' 'gcc-libs' 'gtk4>=4.12' 'python>=3.11' 'python-gobject' 'python-cairo' 'sqlite'
+         'adobe-source-han-sans-cn-fonts')
 makedepends=('rust')
-optdepends=('noto-fonts-cjk: Chinese glyphs'
-            'systemd: System and user service management'
+optdepends=('systemd: System and user service management'
             'polkit: Authorization for permitted system service operations')
 source=("sky-insight-source.tar" "sky-insight-vendor.tar")
 sha256sums=('SOURCE_SHA256' 'VENDOR_SHA256')
