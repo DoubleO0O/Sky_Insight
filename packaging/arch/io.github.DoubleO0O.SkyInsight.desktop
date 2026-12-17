@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Sky Insight
+Name[zh_CN]=天空洞察
+GenericName=System Monitor
+GenericName[zh_CN]=系统监视器
+Comment=Monitor local resources and track running processes
+Comment[zh_CN]=查看本机资源和进程变化
+Exec=sky-insight
+TryExec=sky-insight
+Icon=io.github.DoubleO0O.SkyInsight
+Terminal=false
+Categories=System;Monitor;GTK;
+Keywords=CPU;Memory;Process;Monitor;
+Keywords[zh_CN]=资源;监视;进程;内存;
+StartupNotify=true
+Actions=StopBackground;
+
+[Desktop Action StopBackground]
+Name=Stop background recording
+Name[zh_CN]=停止本次后台记录
+Exec=sky-insight --stop-background

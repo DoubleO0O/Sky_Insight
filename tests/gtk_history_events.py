@@ -1,0 +1,219 @@
+"""Exercise event buttons on an isolated GTK display with known observations."""
+
+import os
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+if "--installed" in sys.argv:
+    if (
+        os.environ.get("SKY_TEST_SESSION") != "isolated"
+        or os.environ.get("WLR_BACKENDS") != "headless"
+        or not Path("/dev/virtio-ports/sky.results").is_char_device()
+    ):
+        raise SystemExit("Use a disposable Wayland guest")
+    directory = Path("/usr/lib/sky-insight")
+elif (
+    os.environ.get("DISPLAY")
+    and os.environ.get("SKY_INSIGHT_TEST_DISPLAY") == os.environ["DISPLAY"]
+):
+    directory = Path(__file__).resolve().parents[1] / "ui"
+else:
+    raise SystemExit("Use an isolated display")
+sys.path.insert(0, str(directory))
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+from history import Consumer, Timeline, digest
+from model import stamp
+from timeline_view import TimelineView
+
+
+def settle():
+    deadline = time.monotonic() + 0.25
+    while time.monotonic() < deadline:
+        GLib.MainContext.default().iteration(False)
+        time.sleep(0.002)
+
+
+def children(widget):
+    child = widget.get_first_child()
+    while child:
+        yield child
+        child = child.get_next_sibling()
+
+
+def event_button(title):
+    for row in list(children(page.events_box))[2:]:
+        head = row.get_first_child()
+        if head.get_first_child().get_text().startswith(title):
+            return head.get_last_child()
+    raise AssertionError(title)
+
+
+def sample(index, **changes):
+    return replace(
+        base,
+        seq=index,
+        elapsed_ms=1000 * index,
+        wall_ms=base.wall_ms + index * 1000,
+        **changes,
+    )
+
+
+base = digest(
+    {
+        "boot": "isolated",
+        "sequence": 0,
+        "wall_ms": 1_750_000_000_000,
+        "elapsed_ms": 0,
+        "window_ms": 1000,
+        "cpu": {"busy": 3.6},
+        "processes": [],
+    },
+    set(),
+)
+mib = 1024**2
+worker = Consumer(6, 12, "writer", 0.5, 5 * mib, 0, 51 * mib, False)
+reader = Consumer(7, 10, "reader", 1.5, 12 * mib, 22 * mib, 0, False)
+other = Consumer(4, 8, "other", 9.2, mib, 0, 2 * mib, False)
+record = [
+    sample(1),
+    sample(2, tasks=(other, replace(worker, cpu=185))),
+    sample(3, mem_psi=99.4, memory=27.3, tasks=(other, reader)),
+    sample(4, disk_write=53.6 * mib, io_psi=2.7, tasks=(other, worker)),
+    sample(5),
+    sample(6, io_psi=15.3, tasks=(other, reader)),
+    sample(7, gpu_temp=95, sensor_ms=base.wall_ms + 4900),
+    sample(8),
+]
+app = SimpleNamespace(timeline=Timeline(), table=SimpleNamespace(live={}), dark=False)
+for item in record:
+    app.timeline.remember(item)
+page = TimelineView(app)
+window = Gtk.Window(child=page.widget, default_width=860, default_height=500)
+window.present()
+page.show()
+settle()
+scroll = page.body.get_ancestor(Gtk.ScrolledWindow).get_vadjustment()
+try:
+    for title, seq, name, value, process, amount in [
+        ("磁盘活动", 6, "I/O 停顿", "15.3%", "reader", "22.0 MiB/s"),
+        ("内存压力", 3, "内存停顿", "99.4%", "reader", "12.0 MiB"),
+        ("单进程 CPU 峰值", 2, "进程 CPU 最高值", "185.0%", "writer", "185.0%"),
+        ("温度偏高", 7, "最高 GPU 温度", "95.0 °C", None, None),
+    ]:
+        page.resume()
+        page.lookup.set_text("other")
+        page.find_task()
+        page.resume()
+        scroll.set_value(scroll.get_upper())
+        settle()
+        assert scroll.get_value() > 0
+        event_button(title).emit("clicked")
+        settle()
+        assert page.selected == record[seq - 1].key == page.points[page.index].key
+        actual = page.picker.get_selected_item().get_string()
+        assert actual == name, (title, actual, name, page.readout.get_text())
+        assert value in page.readout.get_text()
+        assert not page.query and not page.lookup.get_text()
+        assert scroll.get_value() == 0
+        if process:
+            first, unit = page.rankings[0]
+            assert process in first.get_text() and "已退出" in first.get_text()
+            assert unit.get_text() == amount
+        else:
+            assert stamp(record[seq - 1].sensor_ms) in page.readout.get_text()
+        print("PASS", title, actual, value, process, amount)
+
+    # A previous event of the same type has a different trigger. Stay in
+    # the archive and keep the export selection intact when navigating.
+    archive = SimpleNamespace(points=record[:5], first=1, last=5, earlier=False, later=True)
+    page.use_archive(archive)
+    page.set_end()
+    event_button("磁盘活动").emit("clicked")
+    settle()
+    assert page.metric == "disk_write" and page.selected == record[3].key
+    assert page.archive is archive and page.marks == [None, record[4].key]
+    assert "53.6 MiB/s" in page.readout.get_text()
+    assert page.rankings[0][1].get_text() == "51.0 MiB/s"
+    print("PASS archived write peak retains archive and selection")
+
+    # A live sample can arrive between Tab and Space, or while GTK is
+    # animating activation. Only the same event may keep the focused button.
+    app.timeline = Timeline()
+    app.timeline.remember(sample(1, disk_write=44 * mib, tasks=(worker,)))
+    page.use_archive(None)
+    settle()
+    focused = event_button("磁盘活动")
+    assert focused.grab_focus()
+    settle()
+    assert window.get_focus() is focused
+    app.timeline.remember(sample(2, disk_write=63 * mib, tasks=(worker,)))
+    page.show()
+    settle()
+    assert window.get_focus() is focused, "a new sample stole keyboard focus"
+    assert event_button("磁盘活动") is focused
+    readout = focused.get_parent().get_next_sibling()
+    assert "63.0 MiB/s" in readout.get_text()
+    app.timeline.remember(sample(3, cpu=96.0))
+    page.show()
+    settle()
+    assert window.get_focus() is focused and event_button("磁盘活动") is focused
+    assert focused.activate()
+    settle()
+    settle()
+    assert page.selected == sample(2).key and page.metric == "disk_write"
+    assert "63.0 MiB/s" in page.readout.get_text() and window.get_focus() is page.cursor
+    print("PASS live event retains focus and opens its updated peak")
+
+    page.resume()
+    assert focused.grab_focus()
+    for n in range(4, 16):
+        app.timeline.remember(sample(n, memory=97.0 if n % 2 == 0 else 20.0))
+        page.show()
+    settle()
+    assert focused.get_root() is None
+    assert len(list(children(page.events_box))) == 7
+    earlier = page.events_box.get_first_child().get_last_child()
+    assert earlier.get_label() == "更早的事件" and window.get_focus() is earlier
+    focused.emit("clicked")
+    assert page.selected is None, "a retired button navigated to an unrelated point"
+    earlier.emit("clicked")
+    settle()
+    assert page.selected == sample(4).key
+    print("PASS evicted event cannot redirect a late activation")
+
+    # The same interval can also appear in a long-term recording, where
+    # the task metadata can differ from the in-memory sample.
+    app.timeline = Timeline()
+    app.timeline.remember(sample(1, disk_write=54 * mib, tasks=(worker,)))
+    page.use_archive(None)
+    live_button = event_button("磁盘活动")
+    assert "writer" in live_button.get_parent().get_parent().get_last_child().get_text()
+    archived = sample(1, disk_write=54 * mib, tasks=(replace(worker, name="recorded"),))
+    page.use_archive(
+        SimpleNamespace(points=[archived], first=1, last=1, earlier=False, later=False)
+    )
+    settle()
+    archived_button = event_button("磁盘活动")
+    caption = archived_button.get_parent().get_parent().get_last_child().get_text()
+    assert "recorded" in caption and "writer" not in caption, caption
+    live_button.emit("clicked")
+    assert page.selected is None
+    print("PASS switching sources separates identical event timestamps")
+
+    app.timeline = Timeline()
+    page.use_archive(None)
+    settle()
+    assert not page.foot.get_text() and not page.follow.get_sensitive()
+    assert not page.readout.get_text() and not page.cursor.get_sensitive()
+    assert len(list(children(page.events_box))) == 2
+    assert "未记录" in page.range_note.get_text()
+    print("PASS empty history clears counts, controls and old actions")
+finally:
+    window.destroy()
