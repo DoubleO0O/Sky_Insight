@@ -37,7 +37,8 @@ def steps():
     panel = app.links
     assert panel.reader.cancel is None and panel.data is None
     if "--installed" in sys.argv:
-        assert app.window.is_active()
+        # A Wayland surface can be mapped before keyboard focus is granted.
+        yield from until(lambda: app.window.is_active())
         writer = subprocess.Popen(
             [
                 "wtype",
