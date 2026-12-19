@@ -71,6 +71,9 @@ class UnitFiles(Manager):
         self.main = root / name
         self.main.write_text("[Service]\nExecStart=/usr/bin/true\n")
         self.running = running
+        self.names = [self.name]
+        self.roots = [str(root)]
+        self.mode = "disabled"
         self.paths = []
         self.sent = []
 
@@ -79,6 +82,8 @@ class UnitFiles(Manager):
         return [
             row(
                 name=self.name,
+                scope=self.scope,
+                file=self.mode,
                 definition=str(self.main),
                 path="/example" if self.running else "",
                 load="loaded" if self.running else "unloaded",
@@ -93,9 +98,9 @@ class UnitFiles(Manager):
     def call(self, method, signature, args, **kwargs):
         if method == "Get":
             properties = {
-                "UnitPath": [str(self.root)],
+                "UnitPath": self.roots,
                 "Id": self.name,
-                "Names": [self.name],
+                "Names": self.names,
                 "InvocationID": [7],
                 "FragmentPath": str(self.main),
                 "SourcePath": "",
@@ -140,6 +145,106 @@ class ConfigurationTests(unittest.TestCase):
                 with self.assertRaises(Refused):
                     manager.perform(before, "start")
                 self.assertEqual(manager.sent, [])
+
+    def test_loaded_primary_with_critical_manager_alias_is_read_only(self):
+        manager = UnitFiles(self.root, running=True, name="ly.service")
+        manager.scope = "system"
+        manager.mode = "enabled"
+        manager.names.extend(["ordinary.service", "display-manager.service"])
+        preview = manager.preview()
+        self.assertFalse(actions(preview))
+        for action in ("stop", "restart", "disable"):
+            with self.assertRaises(Refused):
+                manager.perform(preview, action)
+        self.assertEqual(manager.sent, [])
+
+    def test_unloaded_primary_with_critical_alias_chain_is_read_only(self):
+        manager = UnitFiles(self.root, name="ly.service")
+        manager.scope = "system"
+        config = self.root / "etc"
+        config.mkdir()
+        manager.roots.insert(0, str(config))
+        (self.root / "greeter.service").symlink_to(manager.main.name)
+        (config / "display-manager.service").symlink_to(self.root / "greeter.service")
+        preview = manager.preview()
+        self.assertFalse(actions(preview))
+        for action in ("start", "enable"):
+            with self.assertRaises(Refused):
+                manager.perform(preview, action)
+        self.assertEqual(manager.sent, [])
+
+    def test_new_critical_alias_expires_confirmation_before_manager_reload(self):
+        for running, action in ((False, "start"), (True, "restart")):
+            with self.subTest(running=running):
+                manager = UnitFiles(self.root, running=running)
+                preview = manager.preview()
+                self.assertIn(action, actions(preview))
+                alias = self.root / "NetworkManager.service"
+                alias.symlink_to(manager.main.name)
+                try:
+                    with self.assertRaises(Refused):
+                        manager.perform(preview, action)
+                    self.assertFalse(actions(manager.preview()))
+                    self.assertEqual(manager.sent, [])
+                finally:
+                    alias.unlink()
+
+    def test_ordinary_alias_and_unrelated_critical_unit_remain_manageable(self):
+        manager = UnitFiles(self.root, running=True)
+        manager.names.append("worker.service")
+        (self.root / "worker.service").symlink_to(manager.main.name)
+        other = self.root / "other.service"
+        other.write_text("[Service]\nExecStart=/usr/bin/false\n")
+        (self.root / "display-manager.service").symlink_to(other.name)
+        preview = manager.preview()
+        self.assertIn("restart", actions(preview))
+        manager.perform(preview, "restart")
+        self.assertEqual(manager.sent, ["RestartUnit"])
+
+    def test_mask_shadows_lower_priority_alias_until_removed(self):
+        manager = UnitFiles(self.root)
+        config = self.root / "etc"
+        config.mkdir()
+        manager.roots.insert(0, str(config))
+        mask = config / "display-manager.service"
+        mask.symlink_to("/dev/null")
+        (self.root / mask.name).symlink_to(manager.main.name)
+        preview = manager.preview()
+        self.assertIn("enable", actions(preview))
+        mask.unlink()
+        with self.assertRaises(Refused):
+            manager.perform(preview, "enable")
+        self.assertFalse(actions(manager.preview()))
+        self.assertEqual(manager.sent, [])
+
+    def test_template_alias_protects_the_corresponding_instance(self):
+        manager = UnitFiles(self.root, name="worker@tty1.service")
+        (self.root / "worker@.service").write_text("[Service]\n")
+        (self.root / "getty@tty2.service").symlink_to("worker@.service")
+        self.assertIn("start", actions(manager.preview()))
+        (self.root / "getty@.service").symlink_to("worker@.service")
+        self.assertFalse(actions(manager.preview()))
+
+    def test_ordinary_alias_drop_in_is_checked_for_unloaded_service(self):
+        manager = UnitFiles(self.root)
+        (self.root / "worker.service").symlink_to(manager.main.name)
+        preview = manager.preview()
+        self.assertIn("start", actions(preview))
+        self.change("worker.service.d")
+        with self.assertRaises(Refused):
+            manager.perform(preview, "start")
+        self.assertEqual(manager.sent, [])
+
+    def test_unreadable_alias_target_cancels_confirmation(self):
+        manager = UnitFiles(self.root)
+        (self.root / "worker.service").symlink_to(manager.main.name)
+        preview = manager.preview()
+        self.assertIn("start", actions(preview))
+        with patch("service_config.os.readlink", side_effect=PermissionError):
+            with self.assertRaises(Refused):
+                manager.perform(preview, "start")
+            self.assertFalse(actions(manager.preview()))
+        self.assertEqual(manager.sent, [])
 
     def test_instance_checks_template_configuration(self):
         manager = UnitFiles(self.root, name="worker@sample.service")

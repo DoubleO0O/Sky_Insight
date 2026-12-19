@@ -79,6 +79,7 @@ IDENTITY = (
     "job",
     "can_start",
     "can_stop",
+    "protected",
     "changed",
     "revision",
 )
@@ -138,6 +139,7 @@ def actions(item):
         return ()
     if (
         item["name"].casefold().startswith(PROTECTED)
+        or item.get("protected")
         or item["state"] not in ("active", "inactive", "failed")
         or item["load"] not in ("loaded", "unloaded")
         or item["file"]
@@ -288,8 +290,14 @@ class Manager:
                 (DEST + ".Manager", "UnitPath"),
                 interface="org.freedesktop.DBus.Properties",
             )[0]
+            aliases = service_config.unit_aliases(roots, name, names)
+            item["protected"] = any(
+                unit.casefold().startswith(PROTECTED) for unit in (*names, *aliases)
+            )
             revision.append(
-                service_config.revision(item["definition"], roots, names, loaded)
+                service_config.revision(
+                    item["definition"], roots, names, loaded, aliases
+                )
             )
         except (OSError, ValueError):
             item["changed"] = True

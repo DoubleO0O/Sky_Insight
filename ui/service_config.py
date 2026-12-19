@@ -6,6 +6,68 @@ import stat
 from pathlib import Path
 
 
+def unit_aliases(roots, name, names):
+    """Find aliases even for collected units and links not yet reloaded."""
+    if not roots or len(roots) > 256 or len(names) > 256:
+        raise ValueError("unsupported unit search path or name count")
+    if not all(os.path.isabs(root) for root in roots):
+        raise ValueError("invalid unit search root")
+    directories = {os.path.realpath(root) for root in roots}
+    seen = set()
+    links = {}
+    inspected = 0
+    for root in roots:
+        try:
+            entries = os.scandir(root)
+        except FileNotFoundError:
+            continue
+        with entries:
+            for entry in entries:
+                inspected += 1
+                if inspected > 16384:
+                    raise ValueError("too many entries in unit search path")
+                alias = entry.name
+                if not alias.endswith(".service") or alias in seen:
+                    continue
+                # A higher-priority file or mask shadows lower-priority links.
+                seen.add(alias)
+                if not entry.is_symlink():
+                    continue
+                target = os.readlink(entry.path)
+                if not target.endswith(".service"):
+                    continue
+                directory, unit = os.path.split(os.path.join(root, target))
+                # Resolve only the directory. The final component may itself
+                # be an alias, or missing in a lower-priority directory.
+                if alias != unit and os.path.realpath(directory) in directories:
+                    links[alias] = unit
+
+    instance = name.partition("@")[2]
+    reverse = {}
+    for alias, unit in links.items():
+        if instance and alias.endswith("@.service"):
+            alias = alias.removesuffix(".service") + instance
+            if alias in seen:
+                continue
+        if instance and unit.endswith("@.service"):
+            if alias.partition("@")[2] != instance:
+                continue
+            unit = unit.removesuffix(".service") + instance
+        if alias == name:
+            raise ValueError("primary service has become an alias")
+        reverse.setdefault(unit, []).append(alias)
+
+    aliases = set()
+    pending = list(names)
+    while pending:
+        for alias in reverse.pop(pending.pop(), ()):
+            aliases.add(alias)
+            if len(aliases) > 256:
+                raise ValueError("too many unit aliases")
+            pending.append(alias)
+    return aliases
+
+
 def drop_in_names(names):
     result = {"service.d"}
     for name in names:
@@ -62,15 +124,16 @@ def identity(info):
     )
 
 
-def revision(definition, roots, names, loaded):
+def revision(definition, roots, names, loaded, aliases=()):
     """Keep only a digest. Never send unit contents through the GUI helpers."""
-    if len(names) > 256 or len(loaded) > 256:
+    effective = set(names).union(aliases)
+    if len(effective) > 256 or len(loaded) > 256:
         raise ValueError("unsupported number of service names or files")
-    paths = {Path(definition), *map(Path, loaded)} | drop_ins(roots, names)
+    paths = {Path(definition), *map(Path, loaded)} | drop_ins(roots, effective)
     if len(paths) > 256:
         raise ValueError("too many unit files")
     digest = hashlib.sha256()
-    digest.update(repr((roots, sorted(names), loaded)).encode())
+    digest.update(repr((roots, sorted(names), sorted(aliases), loaded)).encode())
     remaining = 4 * 1024 * 1024
     for path in sorted(paths):
         if not path.is_absolute():
