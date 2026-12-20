@@ -2,9 +2,8 @@
 
 import os
 import stat
-import tempfile
-from pathlib import Path
 
+from config_files import Conflict, change, identity
 from layouts import config_path
 
 CONSENT = b"Sky Insight login memory recording v1\n"
@@ -40,9 +39,11 @@ class Login:
         with os.fdopen(fd, "rb") as stream:
             current = os.fstat(stream.fileno())
             safe(current)
-            if not os.path.samestat(current, meta) or stream.read(len(CONSENT) + 1) != CONSENT:
+            stamp = identity(meta)
+            if (identity(current) != stamp or stream.read(len(CONSENT) + 1) != CONSENT
+                    or identity(os.fstat(fd)) != stamp or identity(self.path.lstat()) != stamp):
                 raise LoginError("登录设置无法识别，已保留原件。")
-            return meta.st_dev, meta.st_ino, meta.st_ctime_ns
+            return stamp, CONSENT
 
     def active(self):
         self.expected = self._identity()
@@ -60,17 +61,9 @@ class Login:
             folder = self.path.parent
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             safe(folder.lstat(), directory=True)
-            fd, name = tempfile.mkstemp(prefix=".login-", dir=folder)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    safe(os.fstat(stream.fileno()))
-                    stream.write(CONSENT)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.link(name, self.path)
-            finally:
-                Path(name).unlink(missing_ok=True)
-        else:
-            self.path.unlink()
+        try:
+            change(self.path, self.expected, CONSENT if enabled else None)
+        except Conflict as exc:
+            raise LoginError(str(exc)) from exc
         if self.active() != enabled:
             raise LoginError("登录设置未生效，请检查配置目录。")

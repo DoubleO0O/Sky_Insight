@@ -266,11 +266,44 @@ class AutostartTests(unittest.TestCase):
         self.file.write_bytes(ENTRY)
         (old,) = self.entries.list()
         with (
-            patch.object(os, "replace", side_effect=OSError("full")),
+            patch("config_files.rename", side_effect=OSError("full")),
             self.assertRaises(OSError),
         ):
             self.entries.perform(old, "disable")
         self.assertEqual(self.file.read_bytes(), ENTRY)
+
+    def test_last_check_cannot_authorize_replacing_or_removing_a_new_file(self):
+        for restoring in (False, True):
+            with self.subTest(restoring=restoring):
+                self.file.unlink(missing_ok=True)
+                self.default.write_bytes(ENTRY)
+                if restoring:
+                    row = self.entries.perform(self.entries.list()[0], "disable")
+                else:
+                    self.file.write_bytes(ENTRY)
+                    row = self.entries.list()[0]
+                detail = self.entries.detail
+                later = ENTRY + b"# saved by an editor\n"
+                calls = []
+
+                def swap_after_inspection(
+                    name, detail=detail, calls=calls, later=later
+                ):
+                    result = detail(name)
+                    calls.append(name)
+                    if len(calls) == 2:
+                        incoming = self.user / "editor"
+                        incoming.write_bytes(later)
+                        incoming.replace(self.file)
+                    return result
+
+                with (
+                    patch.object(self.entries, "detail", swap_after_inspection),
+                    self.assertRaises(Refused),
+                ):
+                    self.entries.perform(row, "restore" if restoring else "disable")
+                self.assertEqual(self.file.read_bytes(), later)
+                self.assertEqual(self.default.read_bytes(), ENTRY)
 
     def test_traversal_and_shared_file_hardlinks_are_never_modified(self):
         self.default.write_bytes(ENTRY)

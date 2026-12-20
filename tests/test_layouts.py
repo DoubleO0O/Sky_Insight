@@ -77,6 +77,21 @@ class LayoutTests(unittest.TestCase):
             with self.assertRaises(LayoutError):
                 LayoutFile(link).load()
 
+    def test_identical_replacement_does_not_inherit_permission_to_overwrite(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "screens.json"
+            cfg = LayoutFile(path)
+            data = cfg.load()
+            cfg.save(data)
+            expected = path.read_bytes()
+            editor = path.with_name("copy")
+            editor.write_bytes(expected)
+            editor.replace(path)
+            data["restore"] = not data["restore"]
+            with self.assertRaises(LayoutError):
+                cfg.save(data)
+            self.assertEqual(path.read_bytes(), expected)
+
     def test_invalid_window_references_and_duplicate_profiles_do_not_load(self):
         for key, bad in (("version", True), ("version", 1.0), ("windows", [{"0": "window"}]),
                          ("windows", [[True, "window"]]), ("windows", [[0, "unknown"]])):

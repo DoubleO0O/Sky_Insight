@@ -4,10 +4,9 @@ import json
 import os
 import re
 import stat
-import tempfile
-from hashlib import sha256
 from pathlib import Path
 
+from config_files import Conflict, change, identity
 from history import METRICS
 
 COLOURS = ("#2764dc", "#11846b", "#d06b19", "#7555c7", "#c44163", "#0890ac")
@@ -134,18 +133,23 @@ class LayoutFile:
             raise LayoutError("配置文件不安全或过大，未读写")
         with os.fdopen(os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
             opened = os.fstat(f.fileno())
-            if (meta.st_dev, meta.st_ino) != (opened.st_dev, opened.st_ino):
+            stamp = identity(meta)
+            if stamp != identity(opened):
                 raise LayoutError("配置文件已变化，请重新载入")
-            return f.read(MAX_SIZE + 1)
+            raw = f.read(MAX_SIZE + 1)
+            if (len(raw) != meta.st_size or identity(os.fstat(f.fileno())) != stamp
+                    or identity(self.path.lstat()) != stamp):
+                raise LayoutError("读取时配置文件已变化，请重新载入")
+            return stamp, raw
 
     def load(self):
         self.loaded = False
-        raw = self._read()
+        previous = self._read()
         try:
-            result = self.initial() if raw is None else self.check(json.loads(raw))
+            result = self.initial() if previous is None else self.check(json.loads(previous[1]))
         except (ValueError, RecursionError) as exc:
             raise LayoutError("配置文件无法读取，已保留原件") from exc
-        self.previous = sha256(raw).digest() if raw is not None else None
+        self.previous = previous
         self.loaded = True
         return result
 
@@ -160,20 +164,13 @@ class LayoutFile:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if folder.is_symlink() or folder.stat().st_uid != os.geteuid():
             raise LayoutError("不能安全写入此配置目录")
-        fd, name = tempfile.mkstemp(prefix=".saving-", dir=folder)
-        tmp = Path(name)
+        if self._read() != self.previous:
+            raise LayoutError("配置已被其他程序修改，未覆盖原件。请重新载入。")
         try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            old = self._read()
-            if (sha256(old).digest() if old is not None else None) != self.previous:
-                raise LayoutError("配置已被其他程序修改，未覆盖原件。请重新载入。")
-            if old is None:
-                os.link(tmp, self.path)
-            else:
-                os.replace(tmp, self.path)
-            self.previous = sha256(raw).digest()
-        finally:
-            tmp.unlink(missing_ok=True)
+            published = change(self.path, self.previous, raw)
+        except Conflict as exc:
+            raise LayoutError(str(exc)) from exc
+        saved = self._read()
+        if not saved or saved[0][:2] != published or saved[1] != raw:
+            raise LayoutError("配置在保存后已变化，请重新载入")
+        self.previous = saved

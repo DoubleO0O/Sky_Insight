@@ -5,13 +5,13 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 from configparser import ConfigParser
 from configparser import Error as ParseError
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
+from config_files import Conflict, change, identity
 from services import Refused
 
 LIMIT = 256 * 1024
@@ -42,19 +42,7 @@ class Entry:
     data: bytes
     mode: int
     revision: str
-
-
-def identity(meta):
-    return (
-        meta.st_dev,
-        meta.st_ino,
-        meta.st_mode,
-        meta.st_uid,
-        meta.st_nlink,
-        meta.st_size,
-        meta.st_mtime_ns,
-        meta.st_ctime_ns,
-    )
+    stamp: tuple
 
 
 def read_entry(path, local):
@@ -81,7 +69,7 @@ def read_entry(path, local):
         revision = digest(
             os.fsencode(path) + b"\0" + repr(stamp).encode() + b"\0" + data
         )
-        return Entry(path, data, stat.S_IMODE(meta.st_mode), revision)
+        return Entry(path, data, stat.S_IMODE(meta.st_mode), revision, stamp)
 
 
 def properties(data):
@@ -319,27 +307,30 @@ class DesktopEntries:
         if self.user.is_symlink() or self.user.stat().st_uid != os.geteuid():
             raise Refused("当前配置目录不属于本用户或是符号链接")
         dest = self.user / name
-        if output is None:
-            if not local or self.detail(name) != before:
-                raise Refused("覆盖文件或原系统条目已改变，未还原")
-            dest.unlink()  # Only the exact, program-created Hidden=true override.
-        else:
-            if len(output) > LIMIT:
-                raise Refused("修改后的文件过大，原文件已保留")
-            fd, filename = tempfile.mkstemp(prefix=".sky-insight-", dir=self.user)
-            temporary = Path(filename)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(output)
-                    stream.flush()
-                    os.fchmod(stream.fileno(), mode & 0o777 if local else 0o600)
-                    os.fsync(stream.fileno())
-                if self.detail(name) != before:
-                    raise Refused("条目在保存前已改变")
-                if local:
-                    os.replace(temporary, dest)
-                else:
-                    os.link(temporary, dest)
-            finally:
-                temporary.unlink(missing_ok=True)
+        if output is None and not local:
+            raise Refused("仅可移除个人禁用设置")
+        if output is not None and len(output) > LIMIT:
+            raise Refused("修改后的文件过大，原文件已保留")
+
+        def recheck():
+            if self.detail(name) != before:
+                raise Refused("条目在保存前已改变")
+
+        def check_fallback():
+            fallback = self.locate(name, system_only=True)
+            current = fallback.revision if fallback else "absent"
+            if current != before["restore_revision"] or os.path.lexists(dest):
+                raise Refused("原系统条目或个人设置已改变，无法还原")
+
+        try:
+            change(
+                dest,
+                (entry.stamp, data) if local else None,
+                output,
+                mode=mode & 0o777 if local else 0o600,
+                before=recheck,
+                after=check_fallback if output is None else None,
+            )
+        except Conflict as exc:
+            raise Refused(str(exc)) from exc
         return self.detail(name)
