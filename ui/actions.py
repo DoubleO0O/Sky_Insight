@@ -20,6 +20,10 @@ class Refused(Exception):
     """A condition prevents proving the target is still safe to operate on."""
 
 
+class Confirmed(str):
+    """An observed result that allows a deferred window close to proceed."""
+
+
 @dataclass(frozen=True)
 class Target:
     boot: str
@@ -63,7 +67,10 @@ def own_ancestors():
 def exited(fd, wait_ms=0):
     poll = select.poll()
     poll.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
-    return bool(poll.poll(wait_ms))
+    events = poll.poll(wait_ms)
+    if any(flags & (select.POLLERR | select.POLLNVAL) for _, flags in events):
+        raise Refused("无法核对进程句柄状态")
+    return any(flags & (select.POLLIN | select.POLLHUP) for _, flags in events)
 
 
 def confirmation_time():
@@ -132,8 +139,13 @@ class Pinned:
 
     def close(self):
         if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
+            fd, self.fd = self.fd, None
+            try:
+                os.close(fd)
+            except OSError:
+                # Linux releases the descriptor before reporting a close error.
+                # Retrying a reused number could close an unrelated descriptor.
+                pass
 
 
 class PendingAction(Pinned):
@@ -156,7 +168,10 @@ class PendingAction(Pinned):
             self.check()
             check_deadline(self.created)
             signal.pidfd_send_signal(self.fd, ACTIONS[self.action][1])
-            return self.observe()
+            try:
+                return self.observe()
+            except Exception:  # noqa: BLE001 - the signal has already left the process.
+                return self.unconfirmed()
         finally:
             self.close()
 
@@ -164,18 +179,22 @@ class PendingAction(Pinned):
         deadline = time.monotonic() + 0.75
         while time.monotonic() < deadline:
             if exited(self.fd, 30):
-                return "已确认目标进程退出"
-            try:
-                start, _, _, state, _ = read_identity(self.target.pid)
-            except FileNotFoundError:
-                return "目标已消失，结果待核对"
+                if self.action in ("pause", "resume"):
+                    return "已发送信号，但目标已退出，无法核对暂停或继续状态。"
+                return Confirmed("已确认目标进程退出")
+            start, uid, name, state, _ = read_identity(self.target.pid)
             if start != self.target.start:
-                return "原目标已退出，PID 已复用"
+                return "已发送信号，原目标已退出，PID 已复用。请核对原目标，避免重复操作。"
+            if (uid, name) != (self.target.uid, self.target.name):
+                return self.unconfirmed()
             if self.action == "pause" and state == "T":
-                return "已确认进程暂停"
-            if self.action == "resume" and state not in ("T", "t", "X", "Z"):
-                return "已确认进程继续运行"
-        return "已发送请求，尚未观察到目标状态变化"
+                return Confirmed("已确认进程暂停")
+            if self.action == "resume" and state in ("R", "S", "D", "I"):
+                return Confirmed("已确认进程继续运行")
+        return self.unconfirmed()
+
+    def unconfirmed(self):
+        return f"已发送 {ACTIONS[self.action][1].name}，尚未确认目标状态。请刷新核对，避免重复操作。"
 
 
 def reason(exc):

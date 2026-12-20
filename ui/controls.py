@@ -1,7 +1,7 @@
 """Only live view actions enter this controller. History has no action route."""
-from threading import Thread
+from threading import Event, Thread
 
-from actions import ACTIONS, PendingAction, Refused, Target, reason
+from actions import ACTIONS, Confirmed, PendingAction, Refused, Target, reason
 from gi.repository import Gio, GLib, Gtk
 from widgets import box, button, label
 
@@ -77,7 +77,7 @@ class ProcessControls:
 
     def request(self, action):
         app, table = self.monitor, self.monitor.table
-        if not self.menu.get_sensitive() or self.pending is not None:
+        if self.working or not self.menu.get_sensitive() or self.pending is not None:
             return
         try:
             target = self.live_target()
@@ -108,12 +108,17 @@ class ProcessControls:
         info = (f"{target.name}    PID {target.pid}    UID {target.uid}\n"
                 f"启动标识 {target.start} ticks    ·    仅此实例\n\n{hint}\n"
                 "进程可能包含未保存的内容。确认在 30 秒后失效。")
-        dialog = Gtk.AlertDialog(message=f"{text}？", detail=info)
-        dialog.set_buttons(["取消", confirm])
-        dialog.set_default_button(0)
-        dialog.set_cancel_button(0)
-        self.cancel = Gio.Cancellable()
-        dialog.choose(app.window, self.cancel, self.decide, self.pending)
+        try:
+            dialog = Gtk.AlertDialog(message=f"{text}？", detail=info)
+            dialog.set_buttons(["取消", confirm])
+            dialog.set_default_button(0)
+            dialog.set_cancel_button(0)
+            self.cancel = Gio.Cancellable()
+            dialog.choose(app.window, self.cancel, self.decide, self.pending)
+        except (GLib.Error, RuntimeError, MemoryError):
+            self.close()
+            self.update()
+            app.notice("无法打开确认窗口，未执行操作。")
 
     def decide(self, dialog, result, pending):
         # A cancellation callback can arrive after a new dialog was opened.
@@ -133,21 +138,49 @@ class ProcessControls:
             return
         self.working = True
         self.update()
-        Thread(target=self.execute, args=(pending,), name="sky-confirm", daemon=True).start()
+        action = ACTIONS[pending.action][0] if isinstance(pending, PendingAction) else "调整 Nice"
+        done = self.monitor.writes.begin(
+            f"PID {pending.target.pid} {action}", wait_for_result=True
+        )
+        gate = None
 
-    def execute(self, pending):
+        def run():
+            # A thread that started just as start() raised must not race with
+            # cancellation and use the released pidfd.
+            gate.wait()
+            if pending.fd is not None:
+                self.execute(pending, done)
+
+        try:
+            gate = Event()
+            Thread(target=run, name="sky-confirm", daemon=True).start()
+        except (RuntimeError, OSError, MemoryError):
+            pending.close()
+            self.finish("无法启动操作线程，未执行操作。请检查可用资源。", done)
+        finally:
+            if gate is not None:
+                gate.set()
+
+    def execute(self, pending, done):
         try:
             message = pending.confirm()
         except (Refused, OSError, ValueError, IndexError, StopIteration) as exc:
             message = reason(exc)
-        GLib.idle_add(self.finish, message)
+        except Exception:  # noqa: BLE001 - never lose a confirmed operation's completion.
+            message = "无法确认进程操作结果。请刷新核对，避免重复操作。"
+        finally:
+            pending.close()
+        GLib.idle_add(self.finish, message, done)
 
-    def finish(self, message):
+    def finish(self, message, done):
         self.working = False
-        if self.monitor.window:
-            self.monitor.notice(message)
-            self.update()
-            self.monitor.refresh()
+        try:
+            if self.monitor.window:
+                self.monitor.notice(message)
+                self.update()
+                self.monitor.refresh()
+        finally:
+            done(None if isinstance(message, Confirmed) else message)
         return GLib.SOURCE_REMOVE
 
     def close(self):

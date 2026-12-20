@@ -37,6 +37,7 @@ from feed import Feed, boot_ms, fresh
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from model import RETIRED_LIMIT, SORTS, ProcessTable, cpu_caption, percent, size, stamp
 from widgets import Grid, Metric, box, button, label
+from writes import PendingWrites
 
 
 class Monitor(Gtk.Application):
@@ -86,12 +87,11 @@ class Monitor(Gtk.Application):
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.dark = Gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme")
         self.theme()
+        self.writes = PendingWrites(self)
         self.header()
         self.layout()
         if not self.emergency:
             from preferences import DisplaySettings
-            from writes import PendingWrites
-            self.writes = PendingWrites(self)
             self.display_settings = DisplaySettings(self, self.option_choices)
         self.shortcuts()
         self.window.connect("map", self.watch_size)
@@ -520,8 +520,8 @@ class Monitor(Gtk.Application):
     def on_close(self, *args):
         if not self.emergency:
             self.record.drain()
-            if self.writes.defer_close():
-                return True
+        if self.writes.defer_close():
+            return True
         if self.keep and (self.timeline.points or (self.feed and self.feed.child.poll() is None)):
             self.begin_transfer()
             return True

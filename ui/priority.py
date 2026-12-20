@@ -19,6 +19,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from actions import (
+    Confirmed,
     Pinned,
     Refused,
     Target,
@@ -70,11 +71,11 @@ def apply_nice(target, old, value, fd, created):
     try:
         actual = os.getpriority(os.PRIO_PROCESS, target.pid)
         verify_instance(target, fd, created)
-    except (OSError, ValueError, Refused, StopIteration):
-        return "已提交调整，目标退出或无法回读，请刷新核对"
+    except Exception:  # noqa: BLE001 - setpriority succeeded before the readback failed.
+        return "已提交调整，目标退出或无法回读。请刷新核对，避免重复操作。"
     if actual != value:
-        return f"请求 Nice {value}，当前回读为 {actual}，请检查其他调度设置"
-    return f"已确认 PID {target.pid} 主线程 Nice 从 {old} 变为 {actual}"
+        return f"已提交 Nice {value}，当前回读为 {actual}。请核对其他调度设置，避免重复操作。"
+    return Confirmed(f"已确认 PID {target.pid} 主线程 Nice 从 {old} 变为 {actual}")
 
 
 class PendingNice(Pinned):
@@ -103,11 +104,20 @@ class PendingNice(Pinned):
                     timeout=3,
                     check=False,
                 )
-            except subprocess.TimeoutExpired:
-                return "优先级调整未及时返回，请先刷新核对结果"
-            if result.returncode or not 0 < len(result.stdout) < 1024:
-                return "未收到优先级调整结果，请先刷新核对"
-            return result.stdout.decode("utf-8").strip()
+                if result.returncode or not 0 < len(result.stdout) < 1024:
+                    raise ValueError
+                reply = json.loads(result.stdout.decode("utf-8"))
+                if not isinstance(reply, list) or len(reply) != 2:
+                    raise ValueError
+                verified, message = reply
+                if (type(verified) is not bool or not isinstance(message, str)
+                        or not message.strip() or not message.isprintable()):
+                    raise ValueError
+                return Confirmed(message) if verified else message
+            except (subprocess.SubprocessError, OSError, ValueError, RuntimeError, MemoryError):
+                # The helper might already have entered setpriority. A lost
+                # response does not authorize another attempt.
+                return "无法确认优先级调整结果。请刷新核对，避免重复操作。"
         finally:
             self.close()
 
@@ -127,4 +137,5 @@ def run():
 
 
 if __name__ == "__main__":
-    print(run())
+    result = run()
+    print(json.dumps([isinstance(result, Confirmed), result], ensure_ascii=False))
