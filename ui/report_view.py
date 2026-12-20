@@ -241,6 +241,8 @@ class ReportWindow:
             future.result()
         except FileExistsError:
             error = "文件已存在，请选择新名称"
+        except PermissionError:
+            error = "请在支持私有文件权限的个人目录中保存，并检查写入权限"
         except Exception:  # noqa: BLE001 - never expose a private path or strand the close request.
             error = "无法保存，请检查磁盘空间、目录权限与文件系统支持"
         self.complete(finish, error)

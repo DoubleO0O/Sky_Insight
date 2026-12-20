@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 from history import Timeline
@@ -155,3 +156,94 @@ class ReportTests(unittest.TestCase):
                 write_new(Path(folder) / "new", doc, "csv", "stale")
             self.assertEqual(original.read_text(), "keep")
             self.assertEqual(sorted(f.name for f in Path(folder).iterdir()), ["link", "original"])
+
+    def test_replaced_staging_name_cannot_publish_or_delete_someone_elses_bytes(self):
+        doc = Report(data(), ("cpu",))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.txt"
+            staged = []
+            sync = os.fsync
+
+            def replace_name(fd):
+                sync(fd)
+                temp = Path(os.readlink(f"/proc/self/fd/{fd}"))
+                temp.rename(temp.with_name("original"))
+                temp.write_bytes(b"unrelated")
+                staged.append(temp)
+
+            with (
+                patch.object(os, "O_TMPFILE", 0, create=True),
+                patch.object(os, "fsync", replace_name),
+                self.assertRaises(OSError),
+            ):
+                write_new(path, doc, "txt", preview(doc, "txt")["sha256"])
+            self.assertFalse(path.exists())
+            self.assertEqual(len(staged), 1)
+            self.assertEqual(staged[0].read_bytes(), b"unrelated")
+
+    def test_write_back_must_match_the_approved_bytes(self):
+        doc = Report(data(), ("cpu",))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.json"
+            sync = os.fsync
+
+            def corrupt(fd):
+                sync(fd)
+                os.pwrite(fd, b"!", 0)
+
+            with patch.object(os, "fsync", corrupt), self.assertRaises(ValueError):
+                write_new(path, doc, "json", preview(doc, "json")["sha256"])
+            self.assertFalse(path.exists())
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_lost_private_mode_prevents_publication(self):
+        doc = Report(data(), ("cpu",))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.txt"
+            with (
+                patch.object(os, "fsync", lambda fd: os.fchmod(fd, 0o644)),
+                self.assertRaises(PermissionError),
+            ):
+                write_new(path, doc, "txt", preview(doc, "txt")["sha256"])
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_last_instant_name_swap_publishes_only_the_open_file(self):
+        doc = Report(data(), ("cpu",))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.csv"
+            link = os.link
+            replaced = []
+
+            def swap_and_link(source, *args, **kwargs):
+                temp = Path(os.readlink(source))
+                temp.rename(temp.with_name("moved"))
+                temp.write_bytes(b"other writer")
+                replaced.append(temp)
+                return link(source, *args, **kwargs)
+
+            with patch.object(os, "O_TMPFILE", 0, create=True), patch.object(os, "link", swap_and_link):
+                write_new(path, doc, "csv", preview(doc, "csv")["sha256"])
+            self.assertEqual(len(replaced), 1)
+            self.assertEqual(replaced[0].read_bytes(), b"other writer")
+            self.assertEqual(path.read_bytes(), b"".join(doc.chunks("csv")))
+
+    def test_destination_directory_replacement_is_detected(self):
+        doc = Report(data(), ("cpu",))
+        with tempfile.TemporaryDirectory() as folder:
+            parent = Path(folder) / "selected"
+            parent.mkdir()
+            moved = parent.with_name("moved")
+            path = parent / "report.csv"
+            sync = os.fsync
+
+            def swap(fd):
+                sync(fd)
+                parent.rename(moved)
+                parent.mkdir()
+
+            with patch.object(os, "fsync", swap), self.assertRaises(OSError):
+                write_new(path, doc, "csv", preview(doc, "csv")["sha256"])
+            self.assertEqual(list(parent.iterdir()), [])
+            # Some shared filesystems disallow renaming an open directory.
+            if moved.exists():
+                self.assertEqual(list(moved.iterdir()), [])

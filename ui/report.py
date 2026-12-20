@@ -6,11 +6,11 @@ import io
 import json
 import math
 import os
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 from history import METRICS, SENSOR_METRICS, TOP, select_peak
+from publication import parent_handle, publish_new, staging
 
 MEMBER_METRICS = {
     "cpu": ("cpu", "%"),
@@ -262,17 +262,20 @@ def write_new(path, doc, kind, expected, *, image=None):
     if not path.is_absolute() or path.name in ("", ".", ".."):
         raise ValueError("需要本地文件路径")
     digest = hashlib.sha256()
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".sky-report-", delete=False) as output:
-        temp = output.name
-        try:
-            iterator = (image,) if kind == "png" and image is not None else doc.chunks(kind)
-            for chunk in iterator:
-                output.write(chunk)
-                digest.update(chunk)
-            output.flush()
-            os.fsync(output.fileno())
-            if digest.hexdigest() != expected:
+    with parent_handle(path) as directory, staging(directory) as (output, temp):
+        iterator = (image,) if kind == "png" and image is not None else doc.chunks(kind)
+        for chunk in iterator:
+            output.write(chunk)
+        length = output.tell()
+        output.flush()
+        os.fsync(output.fileno())
+        output.seek(0)
+        while length:
+            chunk = output.read(min(length, 128 * 1024))
+            if not chunk:
                 raise ValueError("内容已变化，请重新预览")
-            os.link(temp, path, follow_symlinks=False)
-        finally:
-            os.unlink(temp)
+            digest.update(chunk)
+            length -= len(chunk)
+        if output.read(1) or digest.hexdigest() != expected:
+            raise ValueError("内容已变化，请重新预览")
+        publish_new(path, directory, output, temp)
