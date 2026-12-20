@@ -65,6 +65,20 @@ def report_check():
             break
         yield 40
     assert panel.rendered
+    original = panel.rendered
+    with patch("report_view.Gtk.FileDialog") as chooser:
+        panel.choose()
+        dialog = chooser.return_value
+        dialog.save.assert_called_once()
+        panel.present_for(panel.points, archived=True)
+        panel.choose()
+        dialog.save.assert_called_once()
+        assert panel.rendered is original and not panel.archived
+        assert "完成后再导出" in app.message.get_text()
+        dialog.save_finish.side_effect = GLib.Error("cancelled")
+        panel.destination(dialog, None, original)
+        assert not panel.choosing and panel.rendered is original
+    print("PASS a pending file choice protects the approved report and cancellation releases it", flush=True)
     with patch.object(panel.pool, "submit", side_effect=MemoryError):
         panel.publish(path)
         assert panel.window.get_sensitive() and not app.writes.active and not panel.saving
@@ -95,6 +109,10 @@ def report_check():
                     break
                 yield 30
             assert report_waiting.is_set()
+            panel.present_for(panel.points, archived=True)
+            assert panel.saving and not panel.archived and panel.rendered[2]["sha256"] == approved
+            assert "完成后再导出" in app.message.get_text()
+            print("PASS re-export cannot replace a report being written", flush=True)
             panel.window.close()
             assert app.report_window is None
             app.window.close()

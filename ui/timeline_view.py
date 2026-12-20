@@ -294,9 +294,9 @@ class TimelineView:
             self.range_note.set_text("没有可导出的记录，请检查所选时段")
             return
         if self.app.report_window:
-            self.app.report_window.window.present()
+            self.app.report_window.present_for(points, archived=self.archive is not None)
             return
-        self.app.report_window = ReportWindow(self.app, points)
+        self.app.report_window = ReportWindow(self.app, points, archived=self.archive is not None)
 
     def change_retention(self, dropdown, _):
         self.app.timeline.set_minutes((15, 30, 60)[dropdown.get_selected()])

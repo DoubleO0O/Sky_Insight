@@ -31,14 +31,16 @@ def sources(points):
 
 
 class ReportWindow:
-    def __init__(self, app, points):
+    def __init__(self, app, points, *, archived=False):
         self.app = app
         self.points = tuple(points)
+        self.archived = archived
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sky-export")
         self.pending = None
         self.rendered = None
         self.closed = False
         self.saving = False
+        self.choosing = False
         self.window, content = sheet(app, "导出报告 · Sky Insight", 980, 665)
         self.window.connect("close-request", self.close)
         title = box()
@@ -68,7 +70,7 @@ class ReportWindow:
         self.range = label("", "caption", wrap=True)
         filters.append(self.range)
         filters.append(label("对象", "section-title"))
-        titles, self.keys = sources(points)
+        titles, self.keys = sources(self.points)
         self.subject = Gtk.DropDown.new_from_strings(titles)
         self.subject.set_enable_search(True)
         self.subject.set_tooltip_text("仅显示历史中保留过的应用和进程。不同启动实例分别列出。")
@@ -117,6 +119,22 @@ class ReportWindow:
         self.invalidate()
         self.prepare()
 
+    def present_for(self, points, *, archived):
+        if self.saving or self.choosing:
+            self.app.notice("上一份报告正在保存或选择文件，请完成后再导出当前时段。")
+            return
+        points = tuple(points)
+        # Equal timestamps need not have the same readings or retained tasks.
+        # Only another explicit export replaces the snapshot, never a live tick.
+        if self.archived != archived or self.points != points:
+            titles, keys = sources(points)
+            self.points, self.archived, self.keys = points, archived, keys
+            self.subject.set_model(Gtk.StringList.new(titles))
+            self.subject.set_selected(0)
+            self.duration.set_selected(0)
+            self.prepare()
+        self.window.present()
+
     def subset(self):
         seconds = (0, 60, 300, 900)[self.duration.get_selected()]
         if not seconds:
@@ -136,15 +154,16 @@ class ReportWindow:
             self.pending = None
         self.rendered = None
         points = self.subset()
+        source = "长期记录" if self.archived else "内存记录"
         self.range.set_text(
-            f"{stamp(points[0].wall_ms)} – {stamp(points[-1].wall_ms)}   ·   {len(points)} 点"
+            f"{source}  ·  {len(points)} 点\n{stamp(points[0].wall_ms)} – {stamp(points[-1].wall_ms)}"
         )
         self.save.set_sensitive(False)
         self.create.set_sensitive(True)
         self.preview.get_buffer().set_text("")
         self.picture.set_paintable(None)
         self.status.set_text("选择条件后生成预览")
-        self.note.set_text("导出期间使用打开本窗口时的历史快照。")
+        self.note.set_text("预览使用最近一次点击“导出报告”时选定的记录。")
 
     def prepare(self, *_):
         self.invalidate()
@@ -200,13 +219,19 @@ class ReportWindow:
         return GLib.SOURCE_REMOVE
 
     def choose(self, *_):
-        if not self.rendered or self.saving:
+        if self.closed or not self.rendered or self.saving or self.choosing:
             return
         dialog = Gtk.FileDialog(title="将报告保存为新文件")
         dialog.set_initial_name("sky-insight-" + str(self.points[-1].wall_ms) + "." + self.rendered[1])
-        dialog.save(self.window, None, self.destination, self.rendered)
+        self.choosing = True
+        try:
+            dialog.save(self.window, None, self.destination, self.rendered)
+        except GLib.Error:
+            self.choosing = False
+            self.status.set_text("无法打开文件选择窗口，请重试")
 
     def destination(self, dialog, reply, approved):
+        self.choosing = False
         try:
             path = dialog.save_finish(reply).get_path()
         except GLib.Error:

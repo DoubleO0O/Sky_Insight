@@ -45,6 +45,14 @@ def settle():
         time.sleep(0.002)
 
 
+def report_ready(panel):
+    deadline = time.monotonic() + 5
+    while panel.rendered is None and time.monotonic() < deadline:
+        settle()
+    assert panel.rendered and panel.save.get_sensitive(), panel.status.get_text()
+    return panel.rendered
+
+
 def children(widget):
     child = widget.get_first_child()
     while child:
@@ -298,6 +306,49 @@ try:
     live_button.emit("clicked")
     assert page.selected is None
     print("PASS switching sources separates identical event timestamps")
+
+    # The report window is non-modal. A second explicit export must use
+    # the visible range, even when its timestamps also occur in memory.
+    page.use_archive(None)
+    page.export()
+    panel = app.report_window
+    try:
+        panel.format.set_selected(2)
+        panel.subject.set_selected(1)
+        panel.duration.set_selected(1)
+        panel.create.emit("clicked")
+        live = report_ready(panel)
+        assert live[0].include_members and live[0].points[0].disk_write == 54 * mib
+        page.export()
+        assert panel.rendered is live
+        saved = replace(archived, disk_write=17 * mib, tasks=(reader,))
+        page.use_archive(SimpleNamespace(points=[saved], first=1, last=1, earlier=False, later=False))
+        assert panel.rendered is live, "navigation by itself must not replace an approved preview"
+        page.export()
+        assert not panel.save.get_sensitive() and panel.rendered is None
+        doc, kind, output = report_ready(panel)
+        assert kind == "json" and doc.points == (saved,) and not doc.include_members
+        assert "长期记录" in panel.range.get_text()
+        assert panel.duration.get_selected() == panel.subject.get_selected() == 0
+        assert panel.keys == [{}, {"task": reader.key(saved.boot)}]
+        assert json.loads(output["preview"])["samples"][0]["values"]["disk_write"] == 17 * mib
+        page.use_archive(
+            SimpleNamespace(points=[saved, sample(2)], first=1, last=2, earlier=False, later=False)
+        )
+        page.export()
+        old_job = panel.pending
+        page.choose_index(1)
+        page.set_start()
+        page.export()
+        assert panel.pending is not old_job
+        assert report_ready(panel)[0].points == (sample(2),)
+        page.use_archive(None)
+        page.export()
+        assert report_ready(panel)[0].points[0].disk_write == 54 * mib
+        assert "内存记录" in panel.range.get_text()
+        print("PASS re-export replaces the frozen range, source and subject only on request")
+    finally:
+        panel.window.close()
 
     # Zoom away from a marked interval, then jump back to its actual peak.
     long_page = [sample(i, cpu=70 if i == 2 else 20) for i in range(100)]
