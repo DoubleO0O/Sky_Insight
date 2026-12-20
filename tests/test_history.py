@@ -65,7 +65,43 @@ class HistoryTests(unittest.TestCase):
         for i, cpu in enumerate((4, 92, 7, 5)):
             line.append(sample(i, cpu))
         self.assertEqual(select_peak(line.points, "cpu").seq, 1)
-        self.assertEqual(aggregate(line.points, 1, "cpu")[0].seq, 1)
+        drawn = aggregate(line.points, 1, "cpu")
+        self.assertIs(select_peak(drawn, "cpu"), line.points[1])
+        self.assertIs(drawn[0], line.points[0])
+
+    def test_zoomed_chart_preserves_idle_troughs_and_the_final_point(self):
+        line = Timeline()
+        for seq in range(16):
+            line.append(sample(seq, 100 if seq % 2 == 0 else 0))
+        drawn = aggregate(line.points, 4, "cpu")
+        self.assertEqual([p.cpu for p in drawn].count(0), 8)
+        self.assertIs(drawn[-1], line.points[-1])
+
+    def test_dense_chart_keeps_first_min_max_last_and_the_exact_cursor_sample(self):
+        line = Timeline()
+        for seq, cpu in enumerate((40, 42, 12, 99, 91, 22, 19, 32, 60, 63, 86, 34, 76, 0, 25, 59)):
+            line.append(sample(seq, cpu))
+        points = list(line.points)
+        drawn = aggregate(points, 2, "cpu", focus=points[5])
+        self.assertEqual([p.seq for p in drawn], [0, 2, 3, 5, 7, 8, 10, 13, 15])
+        self.assertIs(select_peak(drawn, "cpu"), points[3])
+        self.assertIs(drawn[3], points[5])
+
+    def test_dense_chart_preserves_both_edges_of_a_gap(self):
+        line = Timeline()
+        for seq in (*range(8), *range(10, 18)):
+            line.append(sample(seq, (seq * 47) % 101))
+        before, after = segments(aggregate(line.points, 1, "cpu"))
+        self.assertEqual((before[-1].seq, after[0].seq), (7, 10))
+        self.assertTrue(after[0].gap)
+        self.assertIs(after[-1], line.points[-1])
+
+    def test_missing_metric_inside_a_dense_bucket_does_not_join_its_neighbors(self):
+        line = Timeline()
+        for seq, cpu in enumerate((10, 5, None, 20, 0, None, 0, 21, 50, 15)):
+            line.append(sample(seq, cpu))
+        drawn = aggregate(line.points, 1, "cpu")
+        self.assertEqual([p.cpu for p in drawn], [10, 5, None, 20, 0, None, 0, 21, 50, 15])
 
     def test_late_peak_cannot_erase_a_break_when_zoomed_out(self):
         line = Timeline()
@@ -74,7 +110,8 @@ class HistoryTests(unittest.TestCase):
         drawn = aggregate(line.points, 1, "cpu")
         self.assertEqual(len(segments(drawn)), 2)
         self.assertEqual(select_peak(drawn, "cpu").seq, 5)
-        self.assertEqual(drawn[-1].wall_ms, line.points[3].wall_ms)
+        self.assertEqual(select_peak(drawn, "cpu").wall_ms, line.points[3].wall_ms)
+        self.assertIs(drawn[-1], line.points[-1])
 
     def test_suspend_marker_has_priority_over_the_generic_delay(self):
         line = Timeline(minutes=30)

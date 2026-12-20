@@ -380,18 +380,23 @@ def select_peak(points, metric):
                key=lambda p: getattr(p, metric), default=None)
 
 
-def aggregate(points, buckets, metric):
-    """Downsample for rendering. Keep original time and identity, including gaps."""
+def aggregate(points, buckets, metric, *, focus=None):
+    """Keep both extrema, segment edges and the cursor in sampling order."""
     output = []
     for run in segments(points):
         n = max(1, ceil(len(run) / max(1, buckets)))
+        if n <= 4:
+            output.extend(run)
+            continue
         for first in range(0, len(run), n):
             block = run[first:first + n]
-            if any(getattr(p, metric) is None for p in block):
+            values = [getattr(p, metric) for p in block]
+            if None in values:
+                # A metric can have a hole even when the rest of the frame is valid.
                 output.extend(block)
-            else:
-                peak = select_peak(block, metric)
-                if block[0].gap and peak is not block[0]:
-                    output.append(block[0])
-                output.append(peak)
+                continue
+            indices = {0, len(block) - 1, values.index(min(values)), values.index(max(values))}
+            if focus is not None:
+                indices.update(i for i, point in enumerate(block) if point is focus)
+            output.extend(block[i] for i in sorted(indices))
     return output

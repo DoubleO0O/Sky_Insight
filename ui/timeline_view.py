@@ -438,13 +438,16 @@ class TimelineView:
         self.readout.set_text(f"{stamp(current.measured_at(self.metric))}   {value}")
         self.first.set_text(stamp(self.drawing[0].wall_ms))
         self.last.set_text(stamp(self.drawing[-1].wall_ms))
-        peak = select_peak(self.drawing, self.metric)
+        points = self.selection()
+        scope = "选区" if any(self.marks) else ("本页" if self.archive else "记录")
+        peak = select_peak(points, self.metric)
         if peak:
             value = reading(peak, self.metric, binary, bits)
-            self.limit.set_text(f"峰值 {value}  ·  {stamp(peak.measured_at(self.metric))}")
+            self.limit.set_text(f"{scope}峰值 {value}  ·  {stamp(peak.measured_at(self.metric))}")
+        elif points:
+            self.limit.set_text(f"{scope}没有有效采样")
         else:
-            self.limit.set_text("本段没有有效采样")
-        points = self.selection()
+            self.limit.set_text("选区已超出保留范围")
         if self.expired:
             note = "原采样点已超出保留范围，当前显示最早的可用记录"
         elif not points:
@@ -615,7 +618,8 @@ class TimelineView:
         ctx.set_line_join(1)
         ctx.set_line_cap(1)
         active = False
-        for p in aggregate(points, max(10, width), self.metric):
+        focus = self.points[self.index]
+        for p in aggregate(points, max(10, width), self.metric, focus=focus):
             value = getattr(p, self.metric)
             if p.gap or value is None:
                 active = False
@@ -628,7 +632,6 @@ class TimelineView:
             # The round cap of a zero-length segment keeps a lone sample visible.
             ctx.line_to(x, y)
         ctx.stroke()
-        focus = self.points[self.index]
         x = positions[focus.key]
         ctx.set_source_rgba(*colour, 0.65)
         ctx.set_line_width(1.5)

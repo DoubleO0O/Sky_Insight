@@ -25,6 +25,7 @@ else:
     raise SystemExit("Use an isolated display")
 sys.path.insert(0, str(directory))
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -350,6 +351,49 @@ try:
     finally:
         panel.window.close()
 
+    # Render the real plot at ten samples per pixel. A maximum-only
+    # reducer paints a solid line at 100% even though every other sample is idle.
+    alternating = [sample(i, cpu=0 if i % 2 else 100) for i in range(1200)]
+    page.use_archive(SimpleNamespace(points=alternating, first=1, last=1200, earlier=False, later=False))
+    page.picker.set_selected(0)
+    plot = cairo.ImageSurface(cairo.FORMAT_A8, 120, 96)
+    page.draw(page.chart, cairo.Context(plot), 120, 96)
+    plot.flush()
+    pixels = bytes(plot.get_data())
+    for y in (6, 48, 89):
+        offset = y * plot.get_stride()
+        assert sum(v > 150 for v in pixels[offset + 10:offset + 110]) >= 90, y
+    assert len(page.selection()) == 1200
+    print("PASS dense CPU plot retains idle troughs and peaks without reducing exported samples")
+
+    # The only peak label must agree with both the locator and exported range.
+    selected = [sample(i, cpu=v) for i, v in enumerate([99, 10, 20, None, None])]
+    page.use_archive(SimpleNamespace(points=selected, first=1, last=5, earlier=False, later=False))
+    page.picker.set_selected(0)
+    page.choose_index(1)
+    page.set_start()
+    page.choose_index(2)
+    page.set_end()
+    page.peak()
+    assert page.selected == selected[2].key
+    raw = json.loads(b"".join(Report(page.selection(), ("cpu",)).chunks("json")))
+    assert [item["values"]["cpu"] for item in raw["samples"]] == [10, 20]
+    assert "选区峰值 20.0%" in page.limit.get_text(), page.limit.get_text()
+    assert stamp(selected[2].wall_ms) in page.limit.get_text()
+    page.choose_index(3)
+    page.set_start()
+    page.choose_index(4)
+    page.set_end()
+    page.peak()
+    assert "没有" in page.range_note.get_text() and "99.0%" not in page.limit.get_text()
+    assert "选区" in page.limit.get_text() and "没有" in page.limit.get_text()
+    page.archive.points = selected[:3]
+    page.show()
+    assert not page.selection() and "超出" in page.limit.get_text()
+    page.clear_selection()
+    assert "本页峰值 99.0%" in page.limit.get_text()
+    print("PASS peak label, navigation and export agree for selected, missing and expired ranges")
+
     # Zoom away from a marked interval, then jump back to its actual peak.
     long_page = [sample(i, cpu=70 if i == 2 else 20) for i in range(100)]
     page.use_archive(
@@ -364,6 +408,8 @@ try:
     page.zoom(2)
     settle()
     assert page.drawing == long_page[-25:]
+    assert "选区峰值 70.0%" in page.limit.get_text()
+    assert stamp(long_page[2].wall_ms) in page.limit.get_text()
     assert page.selection() == long_page[:5] and "共 5 个采样点" in page.range_note.get_text()
     page.peak()
     assert page.selected == long_page[2].key and page.selection() == long_page[:5]
