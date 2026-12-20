@@ -7,6 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import hardware
 from devices import graphics, processor, sensors, storage
+from history import sensor_context
 from model import cpu_caption
 
 
@@ -299,6 +300,39 @@ class HardwareTests(unittest.TestCase):
         data = hardware.sensors(self.root, "balanced")
         self.assertEqual(next(row for row in data if row["unit"] == "°C")["value"], 34.5)
         self.assertIsNone(next(row for row in data if row["unit"] == "RPM")["value"])
+
+    def test_same_driver_and_channel_on_two_controllers_remain_distinguishable(self):
+        for i in (0, 1):
+            pci = self.root / f"devices/pci0000:00/0000:0{i + 2}:00.0"
+            self.put(pci / "class", "0x010802")
+            device = pci / "nvme" / f"nvme{i}"
+            chip = device / "hwmon" / f"hwmon{i + 4}"
+            self.put(chip / "name", "nvme")
+            self.put(chip / "temp1_label", "Composite")
+            self.put(chip / "temp1_input", 43000 + 14000 * i)
+            (chip / "device").symlink_to(device, target_is_directory=True)
+            visible = self.root / "class/hwmon" / chip.name
+            visible.parent.mkdir(parents=True, exist_ok=True)
+            visible.symlink_to(chip, target_is_directory=True)
+
+        hw = {"sensors": hardware.sensors(self.root, "balanced"), "wall_ms": 123}
+        rows = next(sensors(hw))[1]
+        self.assertEqual([row[:2] for row in rows], [("Composite", "43.0 °C"), ("Composite", "57.0 °C")])
+        for i, (_, _, detail) in enumerate(rows):
+            self.assertIn(f"nvme{i}", detail)
+            self.assertIn(f"hwmon{i + 4}", detail)
+            self.assertIn("temp1_input", detail)
+            self.assertNotIn(str(self.root), detail)
+        self.assertEqual(sensor_context(hw), (None, None, None, 123))
+
+    def test_platform_sensor_uses_only_kernel_channel_identifier_in_live_view(self):
+        chip = self.attach_chip(self.root / "devices/platform/private-board-name")
+        self.put(chip / "name", "coretemp")
+        hw = {"sensors": hardware.sensors(self.root, "balanced"), "wall_ms": 456}
+        rendered = str(list(sensors(hw)))
+        self.assertIn("hwmon7", rendered)
+        self.assertNotIn("private-board-name", str(hw))
+        self.assertEqual(sensor_context(hw), (None, 51, None, 456))
 
     def test_absent_pack_and_invalid_capacity_do_not_report_a_charge(self):
         battery = self.root / "class/power_supply/BAT0"

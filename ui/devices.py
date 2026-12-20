@@ -252,7 +252,9 @@ def sensors(hw):
     for s in hw.get("sensors", ()):
         reading = quantity(s["value"], s["unit"], 0 if s["unit"] == "RPM" else 1)
         source = s.get("source", "")
-        note = [s["chip"]]
+        note = [s.get("controller") or s["chip"]]
+        if s.get("hwmon") and s["hwmon"] != note[0]:
+            note.append(s["hwmon"])
         if source:
             note.append(source)
         if source.startswith("power"):

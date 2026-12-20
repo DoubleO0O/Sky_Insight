@@ -5,6 +5,7 @@ import subprocess
 import sys
 import traceback
 from pathlib import Path
+from unittest.mock import patch
 
 if os.environ.get("SKY_INSIGHT_TEST_DISPLAY") != os.environ.get("DISPLAY") or not os.environ.get("DISPLAY"):
     raise SystemExit("Set SKY_INSIGHT_TEST_DISPLAY to a dedicated, isolated X11 DISPLAY first")
@@ -235,6 +236,20 @@ def steps():
             yield 200
             check(app.devices.groups.layout is not None, f"device tab {page} renders")
             snapshot(f"devices-{page}")
+        hw = dict(app.probe.snapshot(), sensors=[
+            {"chip": "nvme", "controller": f"nvme{i}", "hwmon": f"hwmon{i + 4}", "name": "Composite",
+             "source": "temp1_input", "unit": "°C", "value": value}
+            for i, value in enumerate((43, 57))
+        ])
+        with patch.object(app.probe, "snapshot", return_value=hw):
+            app.devices.show()
+            yield 150
+            cells = app.devices.groups.cells
+            notes = [cell for cell in cells if "temp1_input" in cell.get_text()]
+            check(len(notes) == 2 and all(f"nvme{i} · hwmon{i + 4}" in cell.get_text()
+                  and cell.get_tooltip_text() == cell.get_text() for i, cell in enumerate(notes)),
+                  "separate controller labels on identical sensor channels (fixture)")
+            snapshot("devices-twin-sensors")
         app.devices.mode.set_selected(3)
         yield 250
         check(app.probe.mode == "off" and not app.probe.snapshot().get("cards"), "GPU disable discards previous values")

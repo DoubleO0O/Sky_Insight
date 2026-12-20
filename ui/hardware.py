@@ -225,11 +225,11 @@ def power(root):
     return values
 
 
-def system_sensor(node, mode):
-    """Exclude GPU-owned hwmon channels, including chips on the board's I²C bus."""
+def system_sensor_source(node, mode):
+    """Resolve one non-graphics hwmon source without exposing its physical path."""
     try:
         physical = node.resolve(strict=True)
-        link = node / "device"
+        link = physical / "device"
         try:
             link.lstat()
         except FileNotFoundError:
@@ -239,12 +239,12 @@ def system_sensor(node, mode):
             parent = link.resolve(strict=True)
     except (OSError, RuntimeError):
         # A dangling or unreadable link does not establish a safe parent.
-        return False
+        return None
 
     # Looking only at the immediate parent misses auxiliary sensors with
     # independent driver names. PCI class is kernel metadata, not telemetry.
     if "drm" in physical.parts or (parent is not None and "drm" in parent.parts):
-        return False
+        return None
     devices = {path for path in physical.parents if PCI.fullmatch(path.name)}
     if parent is not None:
         devices.update(path for path in parent.parents if PCI.fullmatch(path.name))
@@ -252,24 +252,31 @@ def system_sensor(node, mode):
     for device in devices:
         kind = text(device / "class") or ""
         if kind.startswith("0x03"):
-            return False
+            return None
         if PCI.fullmatch(device.name) and not re.fullmatch(r"0x[0-9a-f]{6}", kind):
-            return False
+            return None
         if mode != "full" and text(device / "power/runtime_status") in (
             "suspended",
             "suspending",
             "resuming",
         ):
-            return False
-    return True
+            return None
+    # Only the kernel controller number is useful here. A platform or USB
+    # parent name may contain device-specific information.
+    controller = parent.name if parent and re.fullmatch(r"nvme[0-9]+", parent.name) else None
+    return physical, controller
 
 
 def sensors(root, mode):
     values = []
-    for node in sorted((root / "class/hwmon").glob("hwmon*")):
-        if not system_sensor(node, mode):
+    for entry in sorted((root / "class/hwmon").glob("hwmon*")):
+        if not re.fullmatch(r"hwmon[0-9]+", entry.name):
             continue
-        driver = text(node / "name") or node.name
+        source = system_sensor_source(entry, mode)
+        if source is None:
+            continue
+        node, controller = source
+        driver = text(node / "name") or entry.name
         if driver.lower() in ("amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"):
             continue
         for key, attribute, unit, divisor, low, high in (
@@ -285,12 +292,15 @@ def sensors(root, mode):
                 result, reason = sensor_value(file, divisor, low, high)
                 row = {
                     "chip": driver,
+                    "hwmon": entry.name,
                     "name": text(node / (prefix + "_label")) or prefix,
                     "source": file.name,
                     "unit": unit,
                     "value": result,
                     "reason": reason,
                 }
+                if controller and driver == "nvme":
+                    row["controller"] = controller
                 if attribute == "average" and result is not None:
                     interval = number(node / (prefix + "_average_interval"))
                     if interval and interval > 0:
