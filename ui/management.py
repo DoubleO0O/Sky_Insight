@@ -277,21 +277,45 @@ class Management:
             choice = dialog.choose_finish(result)
         except GLib.Error:
             choice = 0
-        if choice != 1 or not self.app.window or current is not self.current:
+        if choice != 1 or not self.app.window or self.app.transferring or current is not self.current:
             self.update()
             return
         self.busy = True
         self.update()
         self.status("正在核对目标并申请操作，稍后将读取实际状态…")
-        self.writer.read(
-            {
-                "method": "apply",
-                "scope": self.scope,
-                "expected": current,
-                "action": action,
-            },
-            self.finished,
+        finish = self.app.writes.begin(
+            "桌面自启动" if self.scope == "desktop" else "服务操作",
+            wait_for_result=True,
         )
+
+        def completed(result):
+            error = result.get("error")
+            item = result.get("item")
+            if not error and not item:
+                error = "未能读取操作后的状态。"
+            if error:
+                result = {"error": error}
+                error += " 请刷新后核对实际状态，避免重复操作。"
+            elif item.get("job") or (action in ("start", "restart", "stop") and item.get("state") == "failed"):
+                error = summary(item) + "。请刷新后核对实际状态，避免重复操作。"
+            try:
+                self.finished(result)
+            finally:
+                finish(error)
+
+        try:
+            self.writer.read(
+                {
+                    "method": "apply",
+                    "scope": self.scope,
+                    "expected": current,
+                    "action": action,
+                },
+                completed,
+            )
+        except (RuntimeError, OSError, MemoryError):
+            self.writer.stop()
+            completed({"error": "未能启动操作，请检查可用资源。"})
 
     def finished(self, result):
         self.busy = False

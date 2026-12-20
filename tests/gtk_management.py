@@ -4,8 +4,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import traceback
 from pathlib import Path
+from unittest.mock import patch
 
 if not os.environ.get("DISPLAY") or os.environ["DISPLAY"] != os.environ.get(
     "SKY_INSIGHT_TEST_DISPLAY"
@@ -27,7 +29,7 @@ def wait(predicate):
     raise AssertionError(app.management.message.get_text())
 
 
-def approve(page, action, on_prompt=None):
+def approve(page, action, on_prompt=None, *, wait_result=True):
     assert page.buttons[action].get_sensitive()
     subprocess.run(
         [
@@ -53,7 +55,71 @@ def approve(page, action, on_prompt=None):
             ["xdotool", "key", "--clearmodifiers", key], timeout=3, check=True
         )
         yield 150
-    yield from wait(lambda: page.dialog is None and not page.busy)
+    if wait_result:
+        yield from wait(lambda: page.dialog is None and not page.busy)
+
+
+def closing_during_apply(page):
+    entered = threading.Event()
+    release = threading.Event()
+    perform = page.writer.run
+
+    def delayed(token, request):
+        assert request["expected"]["name"] == entry.name
+        entered.set()
+        assert release.wait(12)
+        return perform(token, request)
+
+    app.keep = True
+    try:
+        with patch.object(page.writer, "read", side_effect=RuntimeError):
+            yield from approve(page, "disable")
+        assert not app.writes.active and not personal.exists() and "未能启动" in page.message.get_text()
+        page.reload()
+        yield from wait(lambda: page.reader.cancel is None and len(page.items) == 2)
+        index = next(i for i, row in enumerate(page.items) if row["name"] == entry.name)
+        page.list.selection.set_selected(index)
+        yield from wait(lambda: page.current and page.current["name"] == entry.name)
+
+        # Change the original between confirmation and the real helper read.
+        source = entry.read_bytes()
+        with patch.object(page.writer, "run", delayed), patch.object(app, "begin_transfer") as transfer:
+            yield from approve(page, "disable", wait_result=False)
+            yield from wait(entered.is_set)
+            app.window.close()
+            entry.write_bytes(source + b"Comment=Changed\n")
+            release.set()
+            yield from wait(lambda: app.writes.failed and app.writes.prompt)
+            assert not transfer.called and not personal.exists() and not page.busy
+            assert "核对" in app.writes.detail.get_text()
+            app.writes.prompt.close()
+            print("PASS stale apply blocks shutdown and reports the failed change", flush=True)
+        entered.clear()
+        release.clear()
+        page.reload()
+        yield from wait(lambda: page.reader.cancel is None and len(page.items) == 2)
+        index = next(i for i, row in enumerate(page.items) if row["name"] == entry.name)
+        page.list.selection.set_selected(index)
+        yield from wait(lambda: page.current and page.current["name"] == entry.name)
+        with patch.object(page.writer, "run", delayed), patch.object(app, "begin_transfer") as transfer:
+            yield from approve(page, "disable", wait_result=False)
+            yield from wait(entered.is_set)
+            app.window.close()
+            yield 100
+            assert not transfer.called and page.busy and app.writes.active
+            yield from wait(lambda: app.writes.prompt)
+            assert "自启动" in app.writes.detail.get_text() and not app.writes.leave.get_visible()
+            app.writes.abandon()
+            assert app.writes.active and not transfer.called
+            release.set()
+            yield from wait(lambda: transfer.called)
+            transfer.assert_called_once_with()
+            assert not app.writes.active and not page.busy and not app.writes.prompt
+            assert b"Hidden=true" in personal.read_bytes()
+            print("PASS confirmed change read back before background transfer", flush=True)
+    finally:
+        release.set()
+        app.keep = False
 
 
 def steps():
@@ -134,6 +200,7 @@ def steps():
     yield from wait(lambda: page.current and page.current["name"] == entry.name)
     assert page.buttons["disable"].get_sensitive()
     print("PASS unsafe display name is read-only and cannot shadow a normal entry")
+    yield from closing_during_apply(page)
     app.window.close()
 
 

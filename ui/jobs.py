@@ -60,7 +60,7 @@ class Reader:
                     raise TypeError("invalid reply")
         except TimeoutError:
             result = {"error": "读取超时，其他监控仍在运行"}
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, RuntimeError, MemoryError, RecursionError):
             result = {"error": "暂时无法读取，其他监控仍在运行"}
         return result
 
