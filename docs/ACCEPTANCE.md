@@ -17,6 +17,12 @@
 | S1 至 S4 | [会话接口及样例](SESSION.md)、`tests/test_partners.py`、`tests/test_gallery_catalogue.py`、`tests/dbus_partners.py`、`tests/gtk_links.py` | 同环境真实包、共享窗口、手动定位、文件选中与反查、解码及批处理、组件选择与安装状态、断连恢复 |
 | 安装生命周期 | `scripts/prepare-arch.sh`、`packaging/arch/PKGBUILD` | 干净构建与另一干净来宾安装、离线、升级回退、卸载重装 |
 
+### 内存历史占用
+
+用 `tests/test_history.py` 核对历史中仅有一个长名称时，将它放在首帧和末帧所得的估算一致。追加一帧空进程列表，旧条目仍计入。分别触发采样点上限、时长上限、进程条目上限和清空操作，按剩余样本重新计算并对照。`tests/test_memory_session.py` 还会核对前后台交接后恢复的估算。整组进程的 PSS 预算由独立观察程序另测。
+
+在独立显示器上运行 `tests/gtk_archive_navigation.py`，把保留时长从 60 分钟改为 15 分钟。确认采样点数和占用在下一次采样前就已更新，再切换容量单位复核。
+
 ### 采样管道
 
 `tests/check_stream.py` 从真实普通和应急采集器各取两帧，经过 GLib 主循环检查当前观察进程可见、顺序递增、模式正确、退出无残留。开发检查和 Arch 构建均运行此项。`tests/test_feed.py` 另检查同一帧 PID 重复、记录缺项、顺序倒退、启动标识变化及非 JSON 输入，避免把无效记录送入界面。不同采样帧之间复用 PID 和丢帧后继续更新应有效。在隔离桌面另运行 `tests/gtk_recovery.py`，验证失联时撤销待确认操作，恢复后保留原进程身份和历史缺口。

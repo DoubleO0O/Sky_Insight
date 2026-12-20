@@ -27,8 +27,9 @@ else:
     raise SystemExit("Use an isolated test display")
 
 from archive import Policy, open_file
-from history import digest
+from history import Consumer, Timeline, digest
 from main import GLib, Monitor
+from model import size
 from recording import browse
 
 
@@ -55,6 +56,37 @@ def steps(root):
     def point(index):
         return replace(base, seq=index, elapsed_ms=index * 1000,
                        wall_ms=midnight + (index - 4) * 1000 + 250, net_up=0)
+
+    # Keep the live feed running. Use a fixed history for this synchronous UI
+    # check so the next sampling tick cannot mask an outdated label.
+    usage = controls.memory_usage
+    yield from wait(usage.get_mapped)
+    live = app.timeline
+    binary = app.table.binary
+    app.timeline = line = Timeline(minutes=60)
+    try:
+        task = Consumer(8, 14, "reader", 4.5, 2048, 10, 0, False)
+        for index in range(1, 21):
+            line.remember(replace(point(index), tasks=(task,)))
+        controls.refresh()
+        before = line.estimated_bytes
+        assert size(before, binary) in usage.get_text()
+        line.remember(point(1000))
+        controls.refresh()
+        assert line.estimated_bytes > before and line.task_count == 20
+        assert "21 个采样点" in usage.get_text() and size(line.estimated_bytes, binary) in usage.get_text()
+        controls.retention.set_selected(0)
+        assert line.minutes == 15 and not line.task_count and line.estimated_bytes < before
+        assert "已记录 1 个采样点" in usage.get_text(), usage.get_text()
+        assert size(line.estimated_bytes, binary) in usage.get_text()
+        app.format_checks["binary"].set_active(not binary)
+        assert size(line.estimated_bytes, not binary) in usage.get_text()
+        print("PASS history storage estimate tracks retained tasks, expiry and unit changes", flush=True)
+    finally:
+        app.timeline = live
+        app.format_checks["binary"].set_active(binary)
+        controls.refresh()
+        view.show()
 
     with closing(open_file(root, Policy(period=1, span=5, circular=True), create=True)) as db:
         for index in range(1, 6):

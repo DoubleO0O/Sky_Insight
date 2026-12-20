@@ -131,6 +131,16 @@ class RecordView:
 
     def change_minutes(self, picker, *_):
         self.app.history_page.minutes.set_selected(picker.get_selected())
+        # A shorter window may have discarded samples, even with no live feed.
+        self.update_memory_usage()
+
+    def update_memory_usage(self):
+        line = self.app.timeline
+        amount = size(line.estimated_bytes, self.app.table.binary)
+        self.memory_usage.set_text(
+            f"已记录 {len(line.points)} 个采样点，内存估算 {amount}。"
+            "包括保留的进程记录，不含界面和实时进程表。完全退出后清空，未记录的时段无法恢复。"
+        )
 
     def frequency(self, picker, *_):
         ms = INTERVALS[picker.get_selected()]
@@ -154,10 +164,7 @@ class RecordView:
         if self.read_info:
             count, total = self.read_info
             self.result.set_text(f"共 {count} 点    ·    文件 {size(total, binary)}")
-        self.memory_usage.set_text(
-            f"已记录 {len(line.points)} 个采样点，占用约 {size(line.estimated_bytes, binary)}。"
-            "按样本估算，不含界面和进程表。完全退出后清空，未记录的时段无法恢复。"
-        )
+        self.update_memory_usage()
         self.destination.set_text(str(self.root / "sky-insight-history"))
         self.destination.set_tooltip_text(self.destination.get_text())
         rec = self.recorder

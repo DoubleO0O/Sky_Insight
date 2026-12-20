@@ -284,6 +284,24 @@ def gap_reason(prev, point, expected_ms):
     return None
 
 
+def _record_size(record):
+    """Shallow size of a slotted record and its fields, excluding shared flags."""
+    total = getsizeof(record)
+    for field in record.__slots__:
+        value = getattr(record, field)
+        if value is not None and not isinstance(value, bool):
+            total += getsizeof(value)
+    return total
+
+
+def _sample_size(point):
+    # The two tuple headers are included in the point. Count their contents
+    # separately. Shared labels may be counted more than once in this estimate.
+    return (_record_size(point)
+            + sum(_record_size(task) for task in point.tasks)
+            + sum(getsizeof(value) for value in point.sources if value is not None))
+
+
 class Timeline:
     def __init__(self, minutes=15, capacity=14401):
         self.points = deque(maxlen=capacity)
@@ -293,6 +311,8 @@ class Timeline:
         self._span_ms = 0
         self._weights = deque()
         self._items = 0
+        self._sizes = deque()
+        self._sample_bytes = 0
         self.next_gap = None
 
     def set_minutes(self, value):
@@ -307,21 +327,12 @@ class Timeline:
 
     @property
     def estimated_bytes(self):
-        overhead = getsizeof(self.points) + getsizeof(self._weights)
-        if not self.points:
-            return overhead
-        # Sample the current shape, counting scalar referents separately.
-        # Shared names and boot IDs can make this a conservative estimate.
-        current = self.points[-1]
-        fixed = getsizeof(current) + sum(getsizeof(getattr(current, field))
-                                        for field in Point.__slots__ if field != "tasks")
-        sample = current.tasks[:8]
-        tasks = sum(getsizeof(task) + sum(getsizeof(getattr(task, k)) for k in Consumer.__slots__)
-                    for task in sample)
-        return overhead + fixed * len(self.points) + self._items * (tasks // max(1, len(sample)))
+        overhead = getsizeof(self.points) + getsizeof(self._weights) + getsizeof(self._sizes)
+        return overhead + (len(self._weights) + len(self._sizes)) * getsizeof(0) + self._sample_bytes
 
     def _discard(self):
         point = self.points.popleft()
+        self._sample_bytes -= self._sizes.popleft()
         self._items -= len(point.tasks)
         self.gaps -= bool(point.gap)
         if self._weights:
@@ -343,6 +354,7 @@ class Timeline:
 
     def remember(self, point):
         """Use the same capacity and time accounting for new and transferred points."""
+        size = _sample_size(point)
         if len(self.points) == self.points.maxlen:
             self._discard()
         if point.gap:
@@ -355,6 +367,8 @@ class Timeline:
             self._weights.append(step)
             self._span_ms += step
         self.points.append(point)
+        self._sizes.append(size)
+        self._sample_bytes += size
         self._items += len(point.tasks)
         self._trim()
         return point
@@ -363,7 +377,8 @@ class Timeline:
         self.next_gap = None
         self.points.clear()
         self._weights.clear()
-        self._span_ms = self._items = self.gaps = 0
+        self._sizes.clear()
+        self._span_ms = self._items = self._sample_bytes = self.gaps = 0
 
 
 def segments(points):

@@ -54,6 +54,7 @@ class SessionTests(unittest.TestCase):
             os.write(fd, b"overwritten")
         session = MemorySession.read(fd)
         self.assertEqual(session.line.points, line.points)
+        self.assertEqual(session.line.estimated_bytes, line.estimated_bytes)
         self.assertEqual((session.line.minutes, session.line.expected_ms), (30, 500))
         self.assertEqual(session.line.gaps, 1)
         self.assertEqual(session.pins, pins)

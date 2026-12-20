@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 from history import Timeline, aggregate, describe, digest, segments, select_peak
@@ -15,6 +16,57 @@ def sample(seq, cpu=3.0, start=1, boot="demo", offset=0, stamp=None):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_empty_process_frame_keeps_the_cost_of_retained_tasks(self):
+        line = Timeline()
+        for i in range(30):
+            frame = sample(i)
+            frame["processes"][0]["name"] = "图像处理" * 22
+            line.append(frame)
+        before = line.estimated_bytes
+        line.append({**sample(30), "processes": []})
+        self.assertEqual(line.task_count, 30)
+        self.assertGreater(line.estimated_bytes, before)
+
+    def test_one_long_label_is_charged_only_to_its_own_sample(self):
+        first, last, plain = Timeline(), Timeline(), Timeline()
+        for i in range(12):
+            frame = sample(i)
+            wide = {**frame, "processes": [{**frame["processes"][0], "name": "解码器" * 30}]}
+            first.append(wide if i == 0 else frame)
+            last.append(wide if i == 11 else frame)
+            plain.append(frame)
+        self.assertGreater(first.estimated_bytes, plain.estimated_bytes)
+        self.assertEqual(first.estimated_bytes, last.estimated_bytes)
+
+    def test_estimate_drops_expired_data_and_resets_on_clear(self):
+        line = Timeline(minutes=60, capacity=4)
+        empty = line.estimated_bytes
+
+        def check_contents():
+            rebuilt = Timeline(minutes=line.minutes, capacity=4)
+            for point in line.points:
+                rebuilt.remember(point)
+            self.assertEqual(line.estimated_bytes, rebuilt.estimated_bytes)
+
+        for i in (0, 100, 200, 950, 951):
+            frame = sample(i)
+            frame["processes"][0]["name"] = "任务" * (1 + i % 37)
+            line.append(frame)
+        self.assertEqual([p.seq for p in line.points], [100, 200, 950, 951])
+        check_contents()
+        line.append(sample(1101))
+        line.set_minutes(15)
+        self.assertEqual([p.seq for p in line.points], [950, 951, 1101])
+        check_contents()
+        with patch("history.TASK_LIMIT", 2):
+            line.append(sample(1102))
+            self.assertEqual(line.task_count, 2)
+            check_contents()
+        line.clear()
+        self.assertEqual(line.estimated_bytes, empty)
+        line.append(sample(1))
+        check_contents()
+
     def test_unbalanced_cpu_window_is_local_to_one_metric(self):
         line = Timeline()
         line.append(sample(1, 7))
