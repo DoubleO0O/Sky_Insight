@@ -180,3 +180,49 @@ class GroupTests(unittest.TestCase):
         model.accept(frame(2, group_record(2, start=11), group_record(3)))
         self.assertTrue(model.selection()["exited"])
         self.assertEqual(model.order.index(model.selected), 1)
+
+    def test_paused_selection_survives_an_earlier_application_header_disappearing(self):
+        for locked in (False, True):
+            with self.subTest(locked=locked):
+                model = ProcessTable()
+                first = group_record(11, 80, scope=SCOPE.replace("Draw", "Audio"))
+                middle = group_record(22, 60)
+                last = group_record(33, 40, scope=SCOPE.replace("Draw", "Video"))
+                model.accept(frame(1, first, middle, last))
+                model.set_view("apps")
+                model.select(3)
+                if locked:
+                    model.toggle_lock()
+                model.hold_order = True
+                target = model.selected
+                model.accept(frame(2, dict(middle, cpu=8), last, group_record(44, 95)))
+                self.assertEqual(model.order[3], target)
+                self.assertEqual(model.selection()["cpu"], 8)
+                self.assertEqual(model.locked, target if locked else None)
+                self.assertEqual(model.order[-1], ("session", 44, 10))
+                self.assertTrue(model.rows[0]["exited"])
+                self.assertNotIn("└", model.fields(3)[0])
+                self.assertIn("org.example.Draw", model.fields(3)[0])
+                self.assertEqual(len(model.order), len(set(model.order)))
+                model.hold_order = False
+                model.rebuild()
+                self.assertEqual(model.selected, target)
+                self.assertEqual(model.order.index(target), 3 if locked else 2)
+
+    def test_paused_lock_clamps_to_the_last_row_and_never_restores_a_hidden_match(self):
+        model = ProcessTable()
+        first = group_record(11, 80, scope=SCOPE.replace("Draw", "Audio"))
+        second = group_record(22, 60)
+        model.accept(frame(1, first, second))
+        model.set_view("apps")
+        model.select(3)
+        model.toggle_lock()
+        model.hold_order = True
+        model.accept(frame(2, second))
+        self.assertEqual(model.order.index(model.locked), 2)
+        model.query = "pid:11"
+        model.rebuild()
+        self.assertNotIn(model.locked, model.order)
+        self.assertEqual(model.order, [("session", 11, 10)])
+        model.accept(frame(3, second))
+        self.assertEqual(model.order, [("session", 11, 10)])

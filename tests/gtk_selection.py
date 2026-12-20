@@ -27,7 +27,9 @@ else:
     evidence = Path(os.environ["SKY_INSIGHT_TEST_EVIDENCE"])
 
 from main import GLib, Gtk, Monitor
+from model import ProcessTable
 from partners import clock_ms
+from widgets import Grid
 
 app = Monitor()
 errors = []
@@ -83,6 +85,52 @@ def capture(tag, widget):
     print("selection", tag, foreground, background, round(ratio, 2), flush=True)
 
 
+def check_group_exit():
+    # Use an independent grid so synthetic identities can never become targets
+    # of the running monitor's process controls.
+    table = ProcessTable()
+    grid = Grid(table.select)
+    window = Gtk.Window(transient_for=app.window, default_width=900, default_height=420)
+    window.set_child(grid.widget)
+
+    def member(pid, cpu):
+        return {
+            "pid": pid, "start": 10, "uid": 1000, "name": "worker", "scope": f"/app-{pid}.service",
+            "state": "R", "parent": 1, "threads": 1, "nice": 0, "cpu": cpu, "rss": 4096, "virtual_bytes": 8192,
+        }
+
+    def update(sequence, *tasks):
+        table.accept({"boot": "isolated", "sequence": sequence, "processes": tasks})
+        grid.render(table)
+
+    def position():
+        index = grid.selection.get_selected()
+        cell = grid.slots[index].labels[1]
+        ok, rect = cell.compute_bounds(window)
+        assert ok and cell.get_mapped() and cell.get_text() == "22"
+        return index, rect.get_y()
+
+    try:
+        table.set_view("apps")
+        update(1, member(11, 80), member(22, 60), member(33, 40))
+        window.present()
+        yield 350
+        grid.selection.set_selected(3)
+        table.toggle_lock()
+        table.hold_order = True
+        grid.render(table)
+        yield 150
+        before = position()
+        update(2, member(22, 8), member(33, 40))
+        yield 300
+        assert position() == before and table.locked == table.selected == ("isolated", 22, 10)
+        assert grid.slots[3].labels[3].get_text() == "8.0%"
+        assert "应用 22" in grid.slots[3].labels[0].get_text()
+        print("PASS locked GTK row keeps its position after a preceding group exits", before)
+    finally:
+        window.destroy()
+
+
 def steps():
     end = time.monotonic() + 10
     while not (app.window and app.window.get_mapped() and app.table.latest):
@@ -120,6 +168,7 @@ def steps():
     with (evidence / "selection-contrast.json").open("x") as stream:
         json.dump(records, stream, indent=2)
     assert len(records) == 4 and all(record["contrast"] >= 4.5 for record in records), records
+    yield from check_group_exit()
     app.window.close()
 
 

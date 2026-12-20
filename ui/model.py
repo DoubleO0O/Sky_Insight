@@ -160,7 +160,7 @@ class ProcessTable:
         cpu, mem = frame.get("cpu"), frame.get("memory")
         used = mem and mem["used"]
         self.trace.append((cpu and cpu["busy"], 100 * used / mem["total"] if used is not None else None))
-        self.rebuild()
+        self.rebuild(sampled=True)
 
     def freeze(self, enabled):
         self.frozen = enabled
@@ -235,7 +235,7 @@ class ProcessTable:
         self.retired_pruned += len(remove)
         return bool(remove)
 
-    def rebuild(self):
+    def rebuild(self, *, sampled=False):
         pruned = self.trim_retired()
         records = {**self._retired, **self.live}
         visible = {k: v for k, v in records.items() if self.matches(v)}
@@ -262,8 +262,10 @@ class ProcessTable:
             old = [k for k in self.order if k in visible]
             retained = set(old)
             order = old + [k for k in sorted_keys if k not in retained]
-            if pruned and self.selected in retained:
-                # Rows above the selection may have aged out during churn.
+            if (sampled or pruned) and len(old) < len(self.order) and self.selected in retained:
+                # A group header or a state-filtered row can disappear even
+                # while its process is retained. Keep the selection in place
+                # on refresh without undoing a user's filter or collapse.
                 anchor = self.order.index(self.selected)
                 order.remove(self.selected)
                 order.insert(min(anchor, len(order)), self.selected)
