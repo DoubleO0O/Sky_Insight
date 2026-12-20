@@ -161,8 +161,33 @@ def steps():
         yield 200
         check(app.table.selected == app.table.locked and app.table.selected in app.table.pins,
               "lock and pin the same live instance")
+        app.freeze.set_active(True)
+        held = app.table.frame
+        app.open_page("history")
+        history = app.history_page
+        for _ in range(60):
+            if any(t.key(p.boot) == app.table.selected and t.pinned
+                   for p in app.timeline.points for t in p.tasks):
+                break
+            yield 75
+        history.lookup.set_text(str(child.pid))
+        history.lookup.emit("activate")
+        name = history.rankings[0][0]
+        check(probe in name.get_text() and "已退出" not in name.get_text(),
+              "recorded worker is live while the process list is paused")
         child.stdin.close()
         check(child.wait(timeout=3) == 0, "worker exits voluntarily")
+        for _ in range(60):
+            if "已退出" in name.get_text():
+                break
+            yield 75
+        check(app.table.frame is held and app.table.selected in app.table.live
+              and "已退出" in name.get_text() and probe in name.get_text(),
+              "history sees a real exit while the process list stays paused")
+        history.lookup.set_text("")
+        history.resume()
+        app.open_page("tasks")
+        app.freeze.set_active(False)
     yield 1300
     check(app.table.selection().get("exited") and app.table.order[0] == app.table.selected, "selected row becomes inactive in place")
     check(not app.controls.menu.get_sensitive(), "exited task cannot be targeted")

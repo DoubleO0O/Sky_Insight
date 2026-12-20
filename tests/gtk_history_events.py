@@ -29,7 +29,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 from history import Consumer, Timeline, digest
-from model import stamp
+from model import ProcessTable, stamp
 from timeline_view import TimelineView
 
 
@@ -91,7 +91,10 @@ record = [
     sample(7, gpu_temp=95, sensor_ms=base.wall_ms + 4900),
     sample(8),
 ]
-app = SimpleNamespace(timeline=Timeline(), table=SimpleNamespace(live={}), dark=False)
+app = SimpleNamespace(
+    timeline=Timeline(), table=ProcessTable(), dark=False, samples_current=lambda: True
+)
+app.table.accept({"boot": "isolated", "sequence": 1, "processes": []})
 for item in record:
     app.timeline.remember(item)
 page = TimelineView(app)
@@ -199,6 +202,31 @@ try:
     assert "quiet-writer" in page.rankings[0][0].get_text()
     assert page.rankings[0][1].get_text() == "40.0 MiB/s"
     print("PASS write leader remains visible alongside five heavier readers")
+
+    # Keep a read-only page open while a frozen process list still shows
+    # the old PID. Only the fresh sample knows which instance is present.
+    app.table.accept(frame)
+    app.table.freeze(True)
+    page.show()
+    first = page.rankings[0][0]
+    assert "已退出" not in first.get_text()
+    original = page.selected, page.readout.get_text(), page.rankings[0][1].get_text()
+    replacement = dict(frame["processes"][-1], start=56)
+    app.table.accept(dict(frame, sequence=2, processes=[replacement]))
+    page.refresh_presence()
+    assert "已退出" in first.get_text() and "已退出" in first.get_tooltip_text()
+    assert ("isolated", 6, 55) in app.table.live
+    app.samples_current = lambda: False
+    page.refresh_presence()
+    assert "状态未知" in first.get_text() and "已退出" not in first.get_text()
+    assert original == (
+        page.selected,
+        page.readout.get_text(),
+        page.rankings[0][1].get_text(),
+    )
+    app.samples_current = lambda: True
+    app.table.freeze(False)
+    print("PASS frozen table and stale feed cannot mislabel recorded processes")
 
     # A live sample can arrive between Tab and Space, or while GTK is
     # animating activation. Only the same event may keep the focused button.

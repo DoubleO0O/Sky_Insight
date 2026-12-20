@@ -28,6 +28,18 @@ class TableTests(unittest.TestCase):
         self.t.accept(frame(2, proc(20, 1), proc(10, 60), proc(30, 80)))
         self.assertEqual([(p["pid"], p["cpu"]) for p in self.t.rows], [(20, 1), (10, 60), (30, 80)])
 
+    def test_latest_identities_follow_reuse_and_reboot_while_rows_are_frozen(self):
+        self.assertFalse(ProcessTable().latest_processes())
+        self.assertIs(self.t.latest_processes(), self.t.live)
+        self.t.freeze(True)
+        self.t.accept(frame(2, proc(20, 7, start=13), proc(30, 1)))
+        self.assertEqual(set(self.t.latest_processes()), {("session", 20, 13), ("session", 30, 10)})
+        self.assertIn(("session", 20, 10), self.t.live)
+        self.t.accept(frame(1, proc(20, 7), boot="second"))
+        self.assertEqual(set(self.t.latest_processes()), {("second", 20, 10)})
+        self.t.freeze(False)
+        self.assertIs(self.t.latest_processes(), self.t.live)
+
     def test_overview_uses_live_snapshot_and_display_units_during_a_frozen_search(self):
         self.t.query = "pid:20"
         self.t.freeze(True)

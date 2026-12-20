@@ -106,6 +106,7 @@ class PressureRow:
 class TimelineView:
     def __init__(self, app):
         self.app = app
+        self.ranked_tasks = ()
         self.widget = box(True, 12, "content")
         top = box(spacing=10)
         top.append(label("历史回溯", "title", hexpand=True))
@@ -378,6 +379,7 @@ class TimelineView:
         self.mark_end.set_sensitive(bool(self.points))
         if not self.points:
             self.drawing = []
+            self.ranked_tasks = ()
             self.event_range = None
             self.index = 0
             self.follow.set_sensitive(self.archive is not None)
@@ -440,7 +442,7 @@ class TimelineView:
 
     def fill_details(self, current):
         tasks = matching_consumers(current, self.query) if self.query else current.tasks
-        ordering = rank(tasks, self.metric)
+        self.ranked_tasks = rank(tasks, self.metric)[:TOP]
         if self.metric in MEMORY_CHARTS:
             title = "同期进程 RSS 排行"
         elif self.metric in IO_CHARTS:
@@ -449,16 +451,13 @@ class TimelineView:
             title = "同期进程 CPU 排行（单核 100%）"
         self.tasks_title.set_text(f"此时匹配 {len(tasks)} 项 · 前 {TOP} 名" if self.query else title)
         for index, (name, amount) in enumerate(self.rankings):
-            if index >= len(ordering):
+            if index >= len(self.ranked_tasks):
                 name.set_text("")
                 name.set_tooltip_text(None)
                 amount.set_text("")
                 continue
-            task = ordering[index]
-            suffix = "" if task.key(current.boot) in self.app.table.live else " · 已退出或不可见"
-            name.set_text(f"{task.name}  ·  {task.pid}{suffix}")
-            name.set_tooltip_text(f"{task.name}  ·  PID {task.pid}  ·  启动标识 {task.start} ticks{suffix}")
-            amount.set_text(format_task(task, self.metric))
+            amount.set_text(format_task(self.ranked_tasks[index], self.metric))
+        self.refresh_presence()
         self.findings.set_text(describe(current))
         absent = missing(current)
         resolution = f"{current.window_ms / 1000:.2f} 秒" if current.window_ms else "建立基线"
@@ -470,6 +469,24 @@ class TimelineView:
         if absent:
             note += "  缺测 " + absent
         self.explanation.set_text(note)
+
+    def refresh_presence(self):
+        """Update only presence labels. Archived readings and the cursor stay fixed."""
+        if not self.ranked_tasks:
+            return
+        current = self.points[self.index]
+        live = self.app.table.latest_processes() if self.app.samples_current() else None
+        for task, (name, _) in zip(self.ranked_tasks, self.rankings, strict=False):
+            if live is None:
+                suffix = " · 当前状态未知"
+            else:
+                suffix = "" if task.key(current.boot) in live else " · 已退出或不可见"
+            text = f"{task.name}  ·  {task.pid}{suffix}"
+            if name.get_text() != text:
+                name.set_text(text)
+            tip = f"{task.name}  ·  PID {task.pid}  ·  启动标识 {task.start} ticks{suffix}"
+            if name.get_tooltip_text() != tip:
+                name.set_tooltip_text(tip)
 
     def open_event(self, trigger):
         if trigger is self.older_events:

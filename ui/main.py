@@ -586,6 +586,8 @@ class Monitor(Gtk.Application):
         self.selection_controls()
         if self.current_page == "links":
             self.links.sampled()
+        elif self.current_page == "history":
+            self.history_page.refresh_presence()
         if self.timeline is not None:
             self.overview.invalidate()
             self.timeline.next_gap = "采样中断，重新建立基线"
@@ -655,8 +657,11 @@ class Monitor(Gtk.Application):
             self.resize_navigation()
             if self.current_page == "overview":
                 self.overview.show()
-            elif self.current_page == "history" and self.history_page.archive is None:
-                self.history_page.show()
+            elif self.current_page == "history":
+                if self.history_page.archive is None:
+                    self.history_page.show()
+                else:
+                    self.history_page.refresh_presence()
             elif self.current_page == "devices":
                 self.devices.show()
 
