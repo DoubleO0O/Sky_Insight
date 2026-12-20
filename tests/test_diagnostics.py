@@ -146,6 +146,66 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn("不可", alert.related)
         self.assertNotIn("editor", alert.related)
 
+    def assert_unknown_probe_count(self, alert):
+        self.assertIsNone(alert.count)
+        self.assertIsNone(alert.coverage_ms)
+        self.assertIn("持续时间未知", alert.duration)
+        self.assertNotIn("次独立探测", alert.duration)
+        self.assertNotIn("单点", alert.duration)
+
+    def test_v1_gpu_peak_uses_all_readings_without_inventing_probe_times(self):
+        rows = [
+            decode(encode(point(i, gpu=value), version=1))
+            for i, value in enumerate((91, 99, 93), 1)
+        ]
+        self.assertTrue(all(p.sensor_ms is None for p in rows))
+        (alert,) = events(rows)
+        self.assertEqual(alert.peak.key, rows[1].key)
+        self.assertEqual(alert.last.key, rows[-1].key)
+        self.assertIn("99.0%", alert.reading)
+        self.assertIn("采集时间未知", alert.context)
+        self.assert_unknown_probe_count(alert)
+
+    def test_mixed_archive_does_not_recount_a_held_probe_across_a_v1_row(self):
+        first = decode(encode(point(1, gpu=92), version=2))
+        old = decode(encode(point(2, gpu=97), version=1))
+        held = decode(encode(point(3, gpu=99, sensor_ms=first.sensor_ms)))
+        fresh = decode(encode(point(4, gpu=98)))
+        (alert,) = events([first, old, held])
+        self.assertEqual(alert.peak.key, old.key)
+        self.assertEqual(alert.last.key, held.key)
+        self.assert_unknown_probe_count(alert)
+        (alert,) = events([first, old, held, fresh])
+        self.assertEqual(alert.peak.key, fresh.key)
+        self.assert_unknown_probe_count(alert)
+
+    def test_missing_sensor_times_do_not_hide_temperature_peaks(self):
+        first = decode(encode(point(1, cpu_temp=92, sensor_ms=None), version=2))
+        hot = decode(encode(point(2, gpu_temp=98, sensor_ms=None)))
+        later = decode(encode(point(3, cpu_temp=95)))
+        (alert,) = events([first, hot, later])
+        self.assertEqual(alert.peak.key, hot.key)
+        self.assertEqual(alert.metric, "gpu_temp")
+        self.assertIn("98.0 °C", alert.reading)
+        self.assert_unknown_probe_count(alert)
+
+    def test_sensor_gap_resets_unknown_count_and_keeps_known_probes_distinct(self):
+        for field in ("gpu", "cpu_temp"):
+            with self.subTest(field=field):
+                rows = [
+                    point(1, sensor_ms=None, **{field: 99}),
+                    point(2, gap="暂停", sensor_ms=0, **{field: 90}),
+                    point(3, sensor_ms=0, **{field: 90}),
+                    point(4, sensor_ms=2100, **{field: 96}),
+                ]
+                old, current = events(decode(encode(p)) for p in rows)
+                self.assert_unknown_probe_count(old)
+                self.assertEqual(current.first.key, rows[1].key)
+                self.assertEqual(current.peak.key, rows[3].key)
+                self.assertEqual(current.count, 2)
+                self.assertIn("2 次独立探测", current.duration)
+                self.assertIsNone(current.coverage_ms)
+
     def test_simultaneous_signals_and_missing_process_io_remain_distinguishable(self):
         alert_set = events([point(1, 98, io_psi=12, swap_out=2**22, cpu_temp=96)])
         self.assertEqual(len(alert_set), 4)

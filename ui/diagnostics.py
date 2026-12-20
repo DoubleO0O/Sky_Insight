@@ -1,7 +1,7 @@
 """Explain observations in a recorded window without assigning causality."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from model import percent, size, stamp
 
@@ -185,15 +185,28 @@ class Event:
     last: object
     peak: object
     score: tuple
-    count: int = 1
+    count: int | None = 1
+    _last_probe: int | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self):
+        if self.title in (GPU, HEAT):
+            self._last_probe = self.first.sensor_ms
+            if self._last_probe is None:
+                self.count = None
 
     def extend(self, point, score):
-        if self.title in (GPU, HEAT) and self.last.sensor_ms == point.sensor_ms:
-            # The same slow probe can be attached to many faster CPU samples.
-            self.last = point
-            return
-        self.count += 1
         self.last = point
+        if self.title in (GPU, HEAT):
+            # Older records can contain a reading without a probe timestamp.
+            # Compare it for the peak, but keep the last known probe for deduplication.
+            if point.sensor_ms is None:
+                self.count = None
+            elif point.sensor_ms == self._last_probe:
+                return
+            else:
+                self._last_probe = point.sensor_ms
+        if self.count is not None:
+            self.count += 1
         if score > self.score:
             self.peak = point
             self.score = score
@@ -209,6 +222,8 @@ class Event:
 
     @property
     def duration(self):
+        if self.count is None:
+            return "缺少探测时间，探测次数和持续时间未知"
         if self.coverage_ms is not None:
             return f"约 {self.coverage_ms / 1000:.2f} 秒，{self.count} 点"
         if self.count > 1 and self.title in (GPU, HEAT):
