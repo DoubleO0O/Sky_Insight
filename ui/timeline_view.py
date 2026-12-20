@@ -1,6 +1,4 @@
 """Interactive, read-only timeline. No controls from the live process table."""
-from datetime import datetime
-
 from devices import speed
 from diagnostics import context, missing, observation, quantity, related
 from gi.repository import Gtk, Pango
@@ -15,7 +13,7 @@ from history import (
     matching_consumers,
     select_peak,
 )
-from model import percent, size, stamp
+from model import percent, sample_time, size, stamp
 from widgets import box, button, label
 
 # Derived from the retained ranking, not a new field in the archive or system reports.
@@ -128,9 +126,12 @@ class TimelineView:
         self.archive_text = label("", "muted", hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.earlier = button("上一页", lambda _: self.app.record.read(before=self.archive.first))
         self.later = button("下一页", lambda _: self.app.record.read(after=self.archive.last))
-        for item in (self.archive_text, self.earlier, self.later):
+        self.latest = button("最新页", lambda _: self.app.record.read(), "重新读取当前目录的最新一页")
+        for item in (self.archive_text, self.earlier, self.later, self.latest):
             self.archive_bar.append(item)
         self.widget.append(self.archive_bar)
+        self.archive_note = label("", "caption", wrap=True, visible=False)
+        self.widget.append(self.archive_note)
         body = box(True, 12)
         self.body = body
         self.scroll = scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=body)
@@ -267,11 +268,19 @@ class TimelineView:
         self.event_range = None
         self.query = ""
         self.lookup.set_text("")
+        self.archive_status()
         if page:
-            self.earlier.set_sensitive(page.earlier)
-            self.later.set_sensitive(page.later)
-            self.archive_text.set_text(f"长期记录 · 只读    第 {page.first} 至 {page.last} 点")
+            numbers = str(page.first) if page.first == page.last else f"{page.first} 至 {page.last}"
+            self.archive_text.set_text(f"长期记录 · 只读    编号 {numbers}")
+            self.archive_text.set_tooltip_text(self.archive_text.get_text())
         self.show()
+
+    def archive_status(self, message="", *, loading=False):
+        self.archive_note.set_text(message)
+        self.archive_note.set_visible(bool(message and self.archive))
+        self.latest.set_sensitive(not loading)
+        self.earlier.set_sensitive(bool(self.archive and self.archive.earlier and not loading))
+        self.later.set_sensitive(bool(self.archive and self.archive.later and not loading))
 
     def clear_query(self, *_):
         if self.query and self.lookup.get_text().strip() != self.query:
@@ -453,12 +462,14 @@ class TimelineView:
         elif not points:
             note = "选区已超出保留范围，请重新选择"
         elif any(self.marks):
-            note = f"选区 {stamp(points[0].wall_ms)} 至 {stamp(points[-1].wall_ms)}，共 {len(points)} 个采样点"
+            note = (f"选区 {sample_time(points[0].wall_ms)} 至 {sample_time(points[-1].wall_ms)}，"
+                    f"共 {len(points)} 个采样点")
         else:
             note = "暂停回看，采样仍在继续" if self.selected else "跟随实时。拖动曲线或使用方向键回看。"
-        if self.archive:
-            day = datetime.fromtimestamp(current.wall_ms / 1000).strftime("%Y-%m-%d")
-            note = f"{day}  ·  当前页共 {n} 点。查找、选区及导出仅针对本页。" if not any(self.marks) else day + "  ·  " + note
+        if self.archive and not any(self.marks):
+            note = f"当前页共 {n} 点。查找、选区及导出仅针对本页。"
+        if self.archive or self.selected:
+            note = f"当前点 {sample_time(current.wall_ms)}  ·  {note}"
         self.range_note.set_text(note + (f"  ·  {current.gap}" if current.gap else ""))
         self.chart.queue_draw()
         self.fill_details(current)

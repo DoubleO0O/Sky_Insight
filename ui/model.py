@@ -49,6 +49,12 @@ def stamp(ms):
     return datetime.fromtimestamp(ms / 1000).strftime("%H:%M:%S")
 
 
+def sample_time(ms):
+    """Show each endpoint's own local date, including subsecond samples."""
+    seconds, fraction = divmod(ms, 1000)
+    return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M:%S") + f".{fraction:03d}"
+
+
 def percent(value):
     return "—" if value is None or not math.isfinite(value) else f"{value:.1f}%"
 

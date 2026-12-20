@@ -126,7 +126,7 @@ class Recorder:
 
 def browse(root, *, before=None, after=None):
     with closing(open_file(root, Policy())) as storage:
-        return storage.page(before=before, after=after), storage.stats()
+        return storage.page_with_stats(before=before, after=after)
 
 
 def clear(root, proof):

@@ -61,6 +61,7 @@ class Page:
     proof: tuple
     earlier: bool
     later: bool
+    source: tuple
 
 
 def encode(point, *, version=VERSION):
@@ -390,6 +391,10 @@ class Archive:
         return self.scalar("SELECT token FROM identity"), maximum, revision
 
     def page(self, *, before=None, after=None, count=900):
+        return self.page_with_stats(before=before, after=after, count=count)[0]
+
+    def page_with_stats(self, *, before=None, after=None, count=900):
+        """Keep the count and the selected rows in the same SQLite snapshot."""
         if (before is not None and after is not None) or not 1 <= count <= 1800:
             raise ValueError("invalid archive page")
         ascending = after is not None
@@ -404,6 +409,7 @@ class Archive:
             minimum = self.scalar("SELECT min(id) FROM samples") or 0
             maximum = self.scalar("SELECT max(id) FROM samples") or 0
             clear_proof = self._clear_proof(maximum)
+            stats = self.stats()
             for key, data, proof in self.db.execute(sql, (marker, count)):
                 if not isinstance(data, bytes) or sha256(data).digest() != proof:
                     raise ArchiveError("记录校验失败，原文件已保留")
@@ -415,14 +421,19 @@ class Archive:
             result.reverse()
         first = result[0][0] if result else 0
         last = result[-1][0] if result else 0
-        return Page(
+        # Writes may advance the tail between pages. Clearing the library or
+        # replacing its file must invalidate even a numerically valid cursor.
+        source = (clear_proof[0], self.identity if self.path is not None else self._session)
+        page = Page(
             tuple(p for _, p in result),
             first,
             last,
             clear_proof,
             first > minimum,
             last < maximum,
+            source,
         )
+        return page, stats
 
     def clear(self, proof):
         with self.transaction():

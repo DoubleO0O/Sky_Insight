@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 from archive import ArchiveError, decode, encode
+from diagnostics import missing
 from history import digest, events
 from test_history import sample
 
@@ -31,6 +32,17 @@ def point(seq, cpu=4, **changes):
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_memory_and_each_network_direction_report_absence_but_not_zero(self):
+        labels = {"memory": "内存占用", "net_down": "网络接收", "net_up": "网络发送"}
+        for field, label in labels.items():
+            with self.subTest(field=field):
+                values = dict.fromkeys(labels, 0)
+                values[field] = None
+                reading = point(1, cpu=94, **values)
+                alert, = events([reading])
+                self.assertEqual(missing(reading), alert.missing)
+                self.assertEqual(set(alert.missing.split("、")) & set(labels.values()), {label})
+
     def test_context_uses_only_recognized_cpu_sensors_and_valid_frequencies(self):
         p = point(3)
         self.assertEqual((p.cpu_temp, p.cpu_mhz, p.gpu_temp), (65, 2700, 45))

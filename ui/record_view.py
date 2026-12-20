@@ -197,7 +197,15 @@ class RecordView:
             or (self.recorder and self.recorder.thread.is_alive())
         ):
             return
+        if Path(path) == self.root:
+            return
         self.root = Path(path)
+        # A stopped writer and its error belong to the previous directory.
+        self.recorder = None
+        self.app.nav_time.set_text("本地采样")
+        self.app.nav_time.set_tooltip_text(None)
+        self.app.record_indicator.set_visible(False)
+        self.app.record_indicator.set_tooltip_text(None)
         self.page = None
         self.read_info = None
         self.app.history_page.use_archive(None)
@@ -286,8 +294,20 @@ class RecordView:
             self.refresh()
 
     def read(self, *, before=None, after=None):
+        if self.loading:
+            return
         root = self.root
-        self.run(lambda: browse(root, before=before, after=after))
+        view = self.app.history_page
+        previous = view.archive
+        paging = before is not None or after is not None
+        if paging and previous is None:
+            return
+        if previous:
+            view.archive_status("正在读取长期记录，当前页仍可查看。", loading=True)
+        self.run(
+            lambda: browse(root, before=before, after=after),
+            request=(self.app.current_page, previous, paging),
+        )
 
     def erase(self, *_):
         if self.page and self.page.points and self.delete.get_sensitive():
@@ -313,7 +333,7 @@ class RecordView:
                 confirmed,
             )
 
-    def run(self, operation, *, clearing=False):
+    def run(self, operation, *, clearing=False, request=None):
         if self.loading:
             return
         self.loading = True
@@ -325,40 +345,59 @@ class RecordView:
         def work():
             try:
                 value = operation()
-            except (OSError, ValueError, sqlite3.Error, ArchiveError) as error:
+            except (OSError, ValueError, MemoryError, sqlite3.Error, ArchiveError) as error:
                 value = explain(error)
-            GLib.idle_add(self.complete, value, finish)
+            GLib.idle_add(self.complete, value, finish, request)
 
         try:
             Thread(target=work, name="sky-archive-read", daemon=True).start()
         except (OSError, RuntimeError, MemoryError):
-            self.complete("无法启动记录任务，请稍后再试。", finish)
+            self.complete("无法启动记录任务，请稍后再试。", finish, request)
 
-    def complete(self, value, finish):
+    def complete(self, value, finish, request=None):
         self.loading = False
         if finish:
             finish(value if isinstance(value, str) else None)
         if self.closed:
             return GLib.SOURCE_REMOVE
+        view = self.app.history_page
+        self.read_info = None
+        if request:
+            origin, previous, paging = request
+            if self.app.current_page != origin or view.archive is not previous:
+                # Navigation, especially an explicit return to live, wins over
+                # a slow read. Never change the export source on a late reply.
+                if previous is not None and view.archive is previous:
+                    view.archive_status()
+                self.page = None
+                self.result.set_text("页面已切换，未载入此次读取的记录。")
+                self.refresh()
+                return GLib.SOURCE_REMOVE
+            if paging and isinstance(value, tuple) and value[0].source != previous.source:
+                value = "记录库已清除或更换，请重新打开。"
+        if isinstance(value, tuple) and not value[0].points:
+            value = (
+                "此页已不可用，记录库中仍有采样。"
+                if value[1]["count"] else "此记录库尚无采样。"
+            )
         if isinstance(value, str):
             self.page = None
             self.result.set_text(value)
-            self.app.open_page("record")
+            if view.archive:
+                view.archive_status(value + " 仍显示原页，导出范围不变。可点“最新页”重新读取。")
+            if self.app.current_page != "history" or not view.archive:
+                self.app.open_page("record")
         elif value is None:
             self.page = None
-            self.app.history_page.use_archive(None)
+            view.use_archive(None)
             self.result.set_text(
                 "当前记录库已清除。数据库可复用空闲页，文件大小可能不变。"
             )
         else:
             self.page, info = value
-            if self.page.points:
-                self.read_info = info["count"], info["bytes"]
-                self.app.history_page.use_archive(self.page)
-                self.app.open_page("history")
-            else:
-                self.app.history_page.use_archive(None)
-                self.result.set_text("此记录库尚无采样")
+            self.read_info = info["count"], info["bytes"]
+            view.use_archive(self.page)
+            self.app.open_page("history")
         self.refresh()
         return GLib.SOURCE_REMOVE
 

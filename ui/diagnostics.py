@@ -126,6 +126,7 @@ def context(p):
 def missing(p):
     fields = (
         (p.cpu_warning or "整机 CPU", p.cpu),
+        ("内存占用", p.memory),
         ("CPU PSI", p.cpu_psi),
         ("内存 PSI", p.mem_psi),
         ("I/O PSI", p.io_psi),
@@ -133,6 +134,8 @@ def missing(p):
         ("换出", p.swap_out),
         ("磁盘读", p.disk_read),
         ("磁盘写", p.disk_write),
+        ("网络接收", p.net_down),
+        ("网络发送", p.net_up),
         ("CPU 温度", p.cpu_temp),
         ("CPU 频率", p.cpu_mhz),
         ("GPU 温度", p.gpu_temp),

@@ -6,7 +6,7 @@ from pathlib import Path
 from gi.repository import Gdk, GLib, Gtk, Pango
 from history import METRICS
 from inspection import sheet
-from model import size, stamp
+from model import sample_time, size
 from report import FORMATS, Report, preview, write_new
 from widgets import box, button, label
 
@@ -156,7 +156,8 @@ class ReportWindow:
         points = self.subset()
         source = "长期记录" if self.archived else "内存记录"
         self.range.set_text(
-            f"{source}  ·  {len(points)} 点\n{stamp(points[0].wall_ms)} – {stamp(points[-1].wall_ms)}"
+            f"{source}  ·  {len(points)} 点\n"
+            f"从 {sample_time(points[0].wall_ms)}\n至 {sample_time(points[-1].wall_ms)}"
         )
         self.save.set_sensitive(False)
         self.create.set_sensitive(True)

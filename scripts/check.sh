@@ -22,6 +22,7 @@ fi
 if [[ -n "${SKY_INSIGHT_TEST_DISPLAY:-}" ]]; then
     python3 -B tests/gtk_chinese.py
     python3 -B tests/gtk_history_events.py
+    python3 -B tests/gtk_archive_navigation.py
     python3 -B tests/gtk_workers.py
     python3 -B tests/gtk_smoke.py
 else

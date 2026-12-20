@@ -19,6 +19,26 @@ def point(seq):
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_paging_identity_survives_append_but_not_clear(self):
+        store = self.storage(span=3, circular=True)
+        for seq in range(3):
+            store.append(point(seq))
+        original, info = store.page_with_stats(count=2)
+        self.assertEqual(info["count"], 3)
+        self.assertTrue(original.earlier)
+        store.append(point(3))
+        empty, info = store.page_with_stats(before=original.first)
+        self.assertFalse(empty.points)
+        self.assertEqual(info["count"], 3)
+        self.assertEqual(empty.source, original.source)
+        self.assertNotEqual(empty.proof, original.proof)
+        store.clear(empty.proof)
+        store.append(point(4))
+        fresh, info = store.page_with_stats(after=original.last)
+        self.assertEqual(info["count"], 1)
+        self.assertGreater(fresh.first, info["count"])
+        self.assertNotEqual(fresh.source, original.source)
+
     def test_v2_keeps_its_payload_and_new_archives_retain_clock_evidence(self):
         frame = sample(3)
         frame["cpu"] = {"busy": None, "elapsed_ticks": 274, "expected_ticks": 400}
@@ -239,7 +259,8 @@ class ArchiveTests(unittest.TestCase):
                 store.append(point(2))
                 path = store.path
             with closing(open_file(root, Policy())) as reader:
-                proof = reader.page().proof
+                preview = reader.page()
+                proof = preview.proof
             backup = path.with_suffix(".backup")
             backup.touch(mode=0o600, exist_ok=False)
             backup.write_bytes(path.read_bytes())
@@ -247,6 +268,7 @@ class ArchiveTests(unittest.TestCase):
             os.replace(backup, path)
             original = path.read_bytes()
             with closing(open_file(root, Policy(), write=True)) as writer:
+                self.assertNotEqual(writer.page().source, preview.source)
                 with self.assertRaises(ArchiveError):
                     writer.clear(proof)
                 proof = writer.page().proof
