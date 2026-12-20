@@ -117,6 +117,28 @@ class AutostartTests(unittest.TestCase):
         self.entries.perform(disabled, "restore")
         self.assertEqual(self.file.read_bytes(), original)
 
+    def test_non_roundtrippable_hidden_lines_are_read_only_before_confirmation(self):
+        for ending in (b"\r", b"\xc2\xa0\n", b"\x0b\n"):
+            with self.subTest(ending=ending):
+                raw = ENTRY + b"Hidden=false" + ending
+                self.file.write_bytes(raw)
+                row = self.entries.list()[0]
+                self.assertTrue(row["protected"])
+                self.assertTrue(row["enabled"])
+                self.assertIn("还原", row["reason"])
+                with self.assertRaises(Refused):
+                    self.entries.perform(row, "disable")
+                self.assertEqual(self.file.read_bytes(), raw)
+
+    def test_last_hidden_line_without_newline_roundtrips_exactly(self):
+        raw = ENTRY + b"Hidden = true"
+        self.file.write_bytes(raw)
+        row = self.entries.perform(self.entries.list()[0], "enable")
+        self.assertTrue(row["enabled"])
+        self.assertTrue(row["restore"])
+        self.entries.perform(row, "restore")
+        self.assertEqual(self.file.read_bytes(), raw)
+
     def test_restoring_checks_the_launch_target_behind_the_override(self):
         self.default.write_bytes(ENTRY)
         disabled = self.entries.perform(self.entries.list()[0], "disable")

@@ -123,7 +123,21 @@ def rewrite(data, enabled):
     lines[index : index + bool(old)] = [value + eol]
     body = b"".join(lines)
     payload = base64.b64encode(old).decode("ascii") or "-"
-    return MARKER + f"{digest(data)} {digest(body)} {index} {payload}\n".encode() + body
+    output = (
+        MARKER + f"{digest(data)} {digest(body)} {index} {payload}\n".encode() + body
+    )
+    # ConfigParser accepts a wider range of whitespace than the reversible
+    # marker format. Reject ambiguous rewrites before offering the action.
+    if len(output) > LIMIT:
+        raise Refused("修改后的文件过大，原文件已保留")
+    try:
+        if original(output) == data and properties(output).get("Hidden") == (
+            "false" if enabled else "true"
+        ):
+            return output
+    except (ValueError, UnicodeError, ParseError, Refused):
+        pass
+    raise Refused("无法保证逐字节还原启动文件，此项只读")
 
 
 def original(data):
@@ -261,6 +275,12 @@ class DesktopEntries:
             )
             if protected:
                 reasons.append("原始条目不可直接启用")
+            elif user and not stored:
+                try:
+                    rewrite(data, not enabled)
+                except Refused as exc:
+                    protected = True
+                    reasons.append(str(exc))
             item.update(
                 title=repr(title) if UNSAFE_TEXT.search(title) else title,
                 enabled=enabled,
