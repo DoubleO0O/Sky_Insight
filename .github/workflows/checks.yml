@@ -1,0 +1,62 @@
+name: Linux checks
+
+on:
+  push:
+    branches:
+      - main
+      - 'codex/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: 2
+      GDK_BACKEND: x11
+      GSK_RENDERER: cairo
+      GTK_A11Y: none
+      GSETTINGS_BACKEND: memory
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install GTK, fonts and the isolated display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            desktop-file-utils fonts-noto-cjk gir1.2-gtk-4.0 python3-cairo \
+            python3-gi python3-gi-cairo python3-pil python3-venv xauth xdotool xvfb
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/lint"
+          echo 'ruff==0.17.7 --hash=sha256:2efb76d650e55ea77211887e8ebfad1ba419e289fe17ec2db543bdc07553489f' \
+            | "$RUNNER_TEMP/lint/bin/pip" install --require-hashes --only-binary=:all: -r /dev/stdin
+          rustup component add rustfmt clippy
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+
+      - name: Check the pushed commit, both collector modes and the GTK desktop
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Testing $GITHUB_SHA"
+          export PATH="$HOME/.cargo/bin:/usr/bin:$RUNNER_TEMP/lint/bin:$PATH"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/config" XDG_STATE_HOME="$RUNNER_TEMP/state"
+          export XDG_DATA_HOME="$RUNNER_TEMP/data"
+          rustc --version
+          ruff --version
+          command -v desktop-file-validate
+          python3 -c 'import gi, cairo'
+          xvfb-run -a -s '-screen 0 1366x768x24 -nolisten tcp' bash -eu -c '
+            export SKY_INSIGHT_TEST_DISPLAY="$DISPLAY"
+            bash scripts/check.sh
+          '
+
+      - name: Verify offline Arch packaging inputs
+        run: bash scripts/prepare-arch.sh "$RUNNER_TEMP/arch-inputs"

@@ -2,6 +2,8 @@
 
 当前是开发分支。以下条目区分可复跑的开发检查与最终验收。未提供同一候选、干净安装、原始样本、预期及复测记录的项目均不计作稳定版通过。
 
+推送至 `codex/**` 或 `main` 时，[Linux checks](../.github/workflows/checks.yml) 在标准 Ubuntu 24.04 环境核对实际检出的提交，运行 `bash scripts/check.sh` 和离线 Arch 构建输入校验。界面检查使用独立 Xvfb，涵盖中文字体、历史事件与普通窗口键盘操作。工作流只读仓库，不上传日志文件、截图或软件包。记录结果时请用运行页的提交和结论，另列 PR 合成提交。实际 Arch 安装、Wayland 操作、PID 隔离下的应急处置、硬件功耗和生态联动仍需单独验收。
+
 | 范围 | 用例与检查入口 | 尚需的独立验证 |
 | --- | --- | --- |
 | U1 至 U3 | `tests/test_table.py`、`tests/test_groups.py`、`tests/test_details.py`、`tests/gtk_smoke.py` | 窄窗、多进程应用、连续 60 秒锁行、分数缩放 |
