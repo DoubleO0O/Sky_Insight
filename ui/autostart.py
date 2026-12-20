@@ -20,10 +20,20 @@ OVERRIDE = (
     b"[Desktop Entry]\nType=Application\nName=Sky Insight override\nHidden=true\n"
 )
 GROUP = "Desktop Entry"
+# Byte surrogates, control characters, line breaks and explicit direction
+# overrides cannot be displayed as filenames. Keep legitimate Unicode spaces.
+UNSAFE_TEXT = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 
 
 def digest(raw):
     return sha256(raw).hexdigest()
+
+
+def check_basename(name):
+    if not isinstance(name, str) or "/" in name or not name.endswith(".desktop"):
+        raise Refused("无效的启动项名称")
 
 
 @dataclass(frozen=True)
@@ -176,12 +186,9 @@ class DesktopEntries:
         return [self.detail(name) for name in sorted(names, key=str.casefold)]
 
     def locate(self, name, *, system_only=False):
-        if (
-            not name.endswith(".desktop")
-            or name != Path(name).name
-            or any(ord(c) < 32 for c in name)
-        ):
-            raise Refused("无效的启动项名称")
+        check_basename(name)
+        if UNSAFE_TEXT.search(name):
+            raise Refused("文件名含无效编码或不可显示字符，此项只读")
         for folder in self.folders[1:] if system_only else self.folders:
             path = folder / name
             try:
@@ -194,9 +201,13 @@ class DesktopEntries:
         raise Refused("启动项已移除")
 
     def detail(self, name):
+        check_basename(name)
+        # Linux readdir can return surrogate-escaped bytes. Keep these out of
+        # GTK and reserve '/' so a read-only label can never match a basename.
+        printable = not UNSAFE_TEXT.search(name)
         item = {
-            "name": name,
-            "title": name,
+            "name": name if printable else f"只读 / {name!r}",
+            "title": name if printable else "文件名异常",
             "scope": "desktop",
             "protected": True,
             "enabled": None,
@@ -251,7 +262,7 @@ class DesktopEntries:
             if protected:
                 reasons.append("原始条目不可直接启用")
             item.update(
-                title=title,
+                title=repr(title) if UNSAFE_TEXT.search(title) else title,
                 enabled=enabled,
                 protected=protected,
                 restore=stored,

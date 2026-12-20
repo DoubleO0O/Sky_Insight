@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -22,6 +23,73 @@ class AutostartTests(unittest.TestCase):
         self.file = self.user / "笔记.desktop"
         self.default = self.system / self.file.name
         self.entries = DesktopEntries([self.user, self.system], desktops={"sway"})
+
+    def test_mixed_filenames_survive_json_and_keep_distinct_gui_identities(self):
+        self.file.write_bytes(ENTRY)
+        lookalike = self.user / "bad\ufffd.desktop"
+        lookalike.write_bytes(ENTRY)
+        names = ("bad\udcff.desktop", "bad\udcfe.desktop", "bad\n.desktop")
+        # Simulate readdir on filesystems that cannot store arbitrary bytes.
+        # Keep the ordinary entries real for the edit and restore checks.
+        original = Path.iterdir
+
+        def entries(folder):
+            yield from original(folder)
+            if folder == self.user:
+                for name in names:
+                    yield folder / name
+
+        with patch.object(Path, "iterdir", entries):
+            rows = json.loads(json.dumps(self.entries.list(), ensure_ascii=True))
+        json.dumps(rows, ensure_ascii=False).encode("utf-8")
+        for row in rows:
+            for value in row.values():
+                if isinstance(value, str):
+                    self.assertTrue(value.isprintable())
+        self.assertEqual(len({row["name"] for row in rows}), len(names) + 2)
+        blocked = [row for row in rows if row["protected"]]
+        self.assertEqual(len(blocked), len(names))
+        for row in blocked:
+            self.assertIn("/", row["name"])  # Cannot equal a real basename.
+            self.assertIn("只读", row["reason"])
+            self.assertIsNone(row["enabled"])
+            self.assertFalse(row["restore"])
+            for action in ("disable", "enable", "restore"):
+                with self.assertRaises(Refused):
+                    self.entries.perform(row, action)
+        chosen = next(row for row in rows if row["name"] == lookalike.name)
+        changed = self.entries.perform(chosen, "disable")
+        self.assertFalse(changed["enabled"])
+        self.assertEqual(self.file.read_bytes(), ENTRY)
+        self.entries.perform(changed, "restore")
+        self.assertEqual(lookalike.read_bytes(), ENTRY)
+
+    def test_invalid_file_names_are_rejected_before_any_path_lookup(self):
+        for name in ("bad\udcff.desktop", "bad\u202e.desktop", "bad\x7f.desktop"):
+            with (
+                self.subTest(name=name),
+                patch.object(Path, "lstat", side_effect=AssertionError("unsafe path")),
+            ):
+                with self.assertRaises(Refused):
+                    self.entries.locate(name)
+                row = self.entries.detail(name)
+                self.assertTrue(row["protected"])
+                self.assertFalse(row["revision"])
+                with self.assertRaises(Refused):
+                    self.entries.perform(dict(row, name=name), "disable")
+
+    def test_invisible_title_characters_cannot_reorder_the_displayed_filename(self):
+        self.file.write_bytes(ENTRY.replace(b"Notes", "Notes\u202e".encode()))
+        (item,) = self.entries.list()
+        self.assertTrue(item["title"].isprintable())
+        self.assertEqual(item["name"], self.file.name)
+
+    def test_legitimate_unicode_spacing_preserves_the_exact_filename(self):
+        entry = self.user / "天空\u3000笔记.desktop"
+        entry.write_bytes(ENTRY)
+        (item,) = self.entries.list()
+        self.assertEqual(item["name"], entry.name)
+        self.assertFalse(item["protected"])
 
     def test_overrides_system_without_writing_shared_file_and_restores_absence(self):
         self.default.write_bytes(ENTRY)

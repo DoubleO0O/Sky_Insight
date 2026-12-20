@@ -121,6 +121,19 @@ def steps():
     assert not personal.exists() and entry.read_bytes() == replacement
     assert page.items[0]["enabled"] and "操作后读到" in page.message.get_text()
     print("PASS refreshed confirmation restores the current system entry")
+    irregular = entry.with_name("bad\u202e.desktop")
+    irregular.write_bytes(original)
+    page.reload()
+    yield from wait(lambda: page.reader.cancel is None and len(page.items) == 2)
+    bad = next(i for i, row in enumerate(page.items) if row["protected"])
+    page.list.selection.set_selected(bad)
+    yield from wait(lambda: page.current and page.current["protected"])
+    assert "只读" in page.detail.get_text() and "\u202e" not in page.title.get_text()
+    assert not page.tools.get_visible() and irregular.read_bytes() == original
+    page.list.selection.set_selected(1 - bad)
+    yield from wait(lambda: page.current and page.current["name"] == entry.name)
+    assert page.buttons["disable"].get_sensitive()
+    print("PASS unsafe display name is read-only and cannot shadow a normal entry")
     app.window.close()
 
 
