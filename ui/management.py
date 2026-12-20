@@ -58,6 +58,8 @@ def describe(item):
     )
     if item.get("changed"):
         text += "\n服务配置已改变或无法完整核对，暂时只读。请检查配置后重新载入。"
+    elif item.get("install_blocked"):
+        text += "\n自启设置可能影响其他单元或受保护的别名，无法单独调整自启。"
     return text
 
 
@@ -277,7 +279,12 @@ class Management:
             choice = dialog.choose_finish(result)
         except GLib.Error:
             choice = 0
-        if choice != 1 or not self.app.window or self.app.transferring or current is not self.current:
+        if (
+            choice != 1
+            or not self.app.window
+            or self.app.transferring
+            or current is not self.current
+        ):
             self.update()
             return
         self.busy = True
@@ -296,7 +303,9 @@ class Management:
             if error:
                 result = {"error": error}
                 error += " 请刷新后核对实际状态，避免重复操作。"
-            elif item.get("job") or (action in ("start", "restart", "stop") and item.get("state") == "failed"):
+            elif item.get("job") or (
+                action in ("start", "restart", "stop") and item.get("state") == "failed"
+            ):
                 error = summary(item) + "。请刷新后核对实际状态，避免重复操作。"
             try:
                 self.finished(result)

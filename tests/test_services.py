@@ -235,6 +235,142 @@ class ConfigurationTests(unittest.TestCase):
             manager.perform(preview, "start")
         self.assertEqual(manager.sent, [])
 
+    def test_also_cannot_change_an_unconfirmed_unit_but_keeps_runtime_actions(self):
+        for running, mode, change, live in (
+            (False, "disabled", "enable", "start"),
+            (True, "enabled", "disable", "restart"),
+        ):
+            with self.subTest(mode=mode):
+                manager = UnitFiles(self.root, running=running)
+                manager.mode = mode
+                manager.main.write_text(
+                    "[Install]\nWantedBy=default.target\n"
+                    "Also = unnoticed.service\nAlso=\n"
+                )
+                item = manager.preview()
+                self.assertNotIn(change, actions(item))
+                self.assertNotIn("unnoticed", json.dumps(item))
+                with self.assertRaises(Refused):
+                    manager.perform(item, change)
+                manager.perform(item, live)
+                self.assertEqual(manager.sent, [live.capitalize() + "Unit"])
+
+    def test_install_cannot_create_protected_or_unresolved_aliases(self):
+        manager = UnitFiles(self.root)
+        for directive in (
+            'Alias=ordinary.service "display-manager.service"',
+            "Alias = ordinary.service \\\n # skip comment\n ; another\n NetworkManager.service",
+            "Alias=ordinary.service \\\n\rNetworkManager.service",
+            "Alias=sshd.service\n[Install]\nAlias=other.service",
+            "Alias=%i.service",
+            "Alias=other.wants/systemd-alert.service",
+        ):
+            with self.subTest(directive=directive):
+                manager.main.write_text("\ufeff[Install]\n" + directive + "\n")
+                item = manager.preview()
+                self.assertEqual(actions(item), ("start",))
+                with self.assertRaises(Refused):
+                    manager.perform(item, "enable")
+                self.assertEqual(manager.sent, [])
+
+    def test_plain_install_rules_and_explicit_alias_reset_are_supported(self):
+        manager = UnitFiles(self.root)
+        manager.main.write_text(
+            "[Service]\nAlso=unrelated.service\n"
+            "[Install]\n# Also=ignored.service\n; Alias=sshd.service\n"
+            "WantedBy=default.target\nAlso=\nAlias=display-manager.service\n"
+            'Alias=  \nAlias="extra.service" secondary.service\n'
+        )
+        item = manager.preview()
+        self.assertIn("enable", actions(item))
+        manager.perform(item, "enable")
+        self.assertEqual(manager.sent, ["EnableUnitFiles"])
+
+    def test_install_drop_ins_follow_filename_order_and_search_path_priority(self):
+        manager = UnitFiles(self.root, running=True)
+        manager.mode = "enabled"
+        config = self.root / "etc"
+        manager.roots.insert(0, str(config))
+        common = self.root / (manager.name + ".d")
+        local = config / common.name
+        common.mkdir()
+        local.mkdir(parents=True)
+        (common / "10-vendor.conf").write_text("[Install]\nAlias=gdm.service\n")
+        (local / "20-clear.conf").write_text("[Install]\nAlias=\n")
+        (common / "30-aux.conf").write_text("[Install]\nAlso=other.service\n")
+        mask = local / "30-aux.conf"
+        mask.symlink_to("/dev/null")
+        before = manager.preview()
+        self.assertIn("disable", actions(before))
+        mask.unlink()
+        with self.assertRaises(Refused):
+            manager.perform(before, "disable")
+        now = manager.preview()
+        self.assertIn("stop", actions(now))
+        self.assertNotIn("disable", actions(now))
+        self.assertEqual(manager.sent, [])
+
+    def test_template_install_rule_is_checked_before_an_unloaded_instance(self):
+        manager = UnitFiles(self.root, name="worker@demo.service")
+        drop = self.change("worker@.service.d")
+        drop.write_text("[Install]\nAlso=\\\n  systemd-demo.service\n")
+        item = manager.preview()
+        self.assertEqual(actions(item), ("start",))
+        with self.assertRaises(Refused):
+            manager.perform(dict(item, install_blocked=False), "enable")
+        self.assertEqual(manager.sent, [])
+
+    def test_install_alias_conflict_rechecks_names_outside_the_loaded_unit(self):
+        manager = UnitFiles(self.root)
+        manager.main.write_text("[Install]\nAlias=other.service\n")
+        before = manager.preview()
+        self.assertIn("enable", actions(before))
+        other = self.root / "other.service"
+        other.write_text("[Service]\nExecStart=/usr/bin/false\n")
+        with self.assertRaises(Refused):
+            manager.perform(before, "enable")
+        self.assertEqual(actions(manager.preview()), ("start",))
+        other.unlink()
+        dangling = self.root / "display-manager.service"
+        dangling.symlink_to(other.name)
+        self.assertEqual(actions(manager.preview()), ("start",))
+        dangling.unlink()
+        other.symlink_to(manager.main.name)
+        self.assertIn("enable", actions(manager.preview()))
+        self.assertEqual(manager.sent, [])
+
+    def test_install_alias_cannot_shadow_an_existing_template_instance(self):
+        manager = UnitFiles(self.root, name="worker@demo.service")
+        manager.main.write_text("[Install]\nAlias=other@.service\n")
+        self.assertIn("enable", actions(manager.preview()))
+        manager.main.write_text("[Install]\nAlias=getty@.service\n")
+        self.assertEqual(actions(manager.preview()), ("start",))
+        manager.main.write_text("[Install]\nAlias=other@demo.service\n")
+        (self.root / "other@.service").write_text("[Service]\n")
+        self.assertEqual(actions(manager.preview()), ("start",))
+
+    def test_generic_runtime_drop_in_cannot_reset_the_install_alias_list(self):
+        manager = UnitFiles(self.root)
+        generic = self.change("service.d")
+        generic.write_text("[Install]\nAlso=unrelated.service\n")
+        self.assertIn("enable", actions(manager.preview()))
+        manager.main.write_text("[Install]\nAlias=display-manager.service\n")
+        generic.write_text("[Install]\nAlias=\n")
+        self.assertEqual(actions(manager.preview()), ("start",))
+
+    def test_install_does_not_edit_a_different_on_disk_unit_before_reload(self):
+        manager = UnitFiles(self.root, running=True)
+        config = self.root / "etc"
+        config.mkdir()
+        manager.roots.insert(0, str(config))
+        before = manager.preview()
+        self.assertIn("enable", actions(before))
+        (config / manager.name).write_text("[Install]\nAlso=other.service\n")
+        with self.assertRaises(Refused):
+            manager.perform(before, "enable")
+        self.assertNotIn("enable", actions(manager.preview()))
+        self.assertEqual(manager.sent, [])
+
     def test_unreadable_alias_target_cancels_confirmation(self):
         manager = UnitFiles(self.root)
         (self.root / "worker.service").symlink_to(manager.main.name)

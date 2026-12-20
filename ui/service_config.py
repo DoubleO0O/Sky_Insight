@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -13,6 +14,9 @@ def unit_aliases(roots, name, names):
     if not all(os.path.isabs(root) for root in roots):
         raise ValueError("invalid unit search root")
     directories = {os.path.realpath(root) for root in roots}
+    prefix, _, instance = name.partition("@")
+    template = prefix + "@.service" if instance else None
+    primary = None
     seen = set()
     links = {}
     inspected = 0
@@ -31,6 +35,8 @@ def unit_aliases(roots, name, names):
                     continue
                 # A higher-priority file or mask shadows lower-priority links.
                 seen.add(alias)
+                if alias == name or (primary is None and alias == template):
+                    primary = Path(entry.path)
                 if not entry.is_symlink():
                     continue
                 target = os.readlink(entry.path)
@@ -42,7 +48,6 @@ def unit_aliases(roots, name, names):
                 if alias != unit and os.path.realpath(directory) in directories:
                     links[alias] = unit
 
-    instance = name.partition("@")[2]
     reverse = {}
     for alias, unit in links.items():
         if instance and alias.endswith("@.service"):
@@ -65,6 +70,96 @@ def unit_aliases(roots, name, names):
             if len(aliases) > 256:
                 raise ValueError("too many unit aliases")
             pending.append(alias)
+    # A prospective Alias= must not take another unit's name or complete
+    # a dangling alias chain. Existing aliases of this unit are harmless.
+    if instance:
+        seen |= {
+            unit.removesuffix(".service") + instance
+            for unit in seen
+            if unit.endswith("@.service")
+        }
+    return aliases, (seen | reverse.keys()) - aliases, primary
+
+
+def install_files(roots, name, paths):
+    """systemd install.c searches name.d, then template.d for an instance.
+
+    Unlike runtime loading this does not use type-wide or dash-prefix dirs.
+    For identical filenames the first directory wins, even for a /dev/null
+    mask. The remaining drop-ins are read in filename order.
+    """
+    folders = [name + ".d"]
+    if "@" in name:
+        folders.append(name.partition("@")[0] + "@.service.d")
+    order = [Path(root) / folder for folder in folders for root in roots]
+    rank = {}
+    for index, folder in enumerate(order):
+        rank.setdefault(folder, index)
+    selected = {}
+    candidates = (p for p in paths if p.parent in rank and p.name.endswith(".conf"))
+    for path in sorted(candidates, key=lambda p: rank[p.parent]):
+        selected.setdefault(path.name, path)
+    return [selected[key] for key in sorted(selected, key=os.fsencode)]
+
+
+def logical_lines(data):
+    """Join unescaped trailing backslashes, skipping whole comment lines."""
+    line = bytearray()
+    bom_seen = False
+    # read_line_full() accepts both CR/LF orders as one separator. Iterate
+    # instead of allocating a list for every short line in a large file.
+    for match in re.finditer(rb"([^\r\n]*)(?:\r\n|\n\r|[\r\n]|$)", data):
+        raw = match[1]
+        if raw.lstrip(b" \t").startswith((b"#", b";")):
+            continue
+        if not bom_seen and raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
+            bom_seen = True
+        line.extend(raw)
+        if (len(raw) - len(raw.rstrip(b"\\"))) % 2:
+            line[-1] = 32
+            continue
+        yield line.decode("utf-8").strip(" \t")
+        line.clear()
+    if line:
+        yield line.decode("utf-8").strip(" \t")
+
+
+def install_aliases(files):
+    """Return proposed aliases, or None if a single-unit change isn't safe."""
+    aliases = set()
+    for data in files:
+        if b"\0" in data:
+            return None
+        inside = False
+        for line in logical_lines(data):
+            if line.startswith("["):
+                inside = line == "[Install]"
+                continue
+            if not inside:
+                continue
+            key, equal, value = line.partition("=")
+            key, value = key.rstrip(" \t"), value.lstrip(" \t")
+            if not equal:
+                continue
+            # systemd v262.2 config_parse_also immediately queues each unit.
+            # A later empty Also= cannot undo this, unlike Alias= (strv).
+            if key == "Also" and value:
+                return None
+            if key == "Alias":
+                if not value:
+                    aliases.clear()
+                if not value.isascii():
+                    return None
+                words = value.split(maxsplit=256)
+                if len(words) > 256:
+                    return None
+                for word in words:
+                    if len(word) >= 2 and word[0] in "\"'" and word[-1] == word[0]:
+                        word = word[1:-1]
+                    aliases.add(word)
+                    if len(aliases) > 256:
+                        return None
     return aliases
 
 
@@ -124,14 +219,15 @@ def identity(info):
     )
 
 
-def revision(definition, roots, names, loaded, aliases=()):
-    """Keep only a digest. Never send unit contents through the GUI helpers."""
+def revision(definition, roots, name, names, loaded, aliases):
+    """Check install rules and hash the same bytes. Keep contents out of GTK."""
     effective = set(names).union(aliases)
     if len(effective) > 256 or len(loaded) > 256:
         raise ValueError("unsupported number of service names or files")
     paths = {Path(definition), *map(Path, loaded)} | drop_ins(roots, effective)
     if len(paths) > 256:
         raise ValueError("too many unit files")
+    install = dict.fromkeys([Path(definition), *install_files(roots, name, paths)], b"")
     digest = hashlib.sha256()
     digest.update(repr((roots, sorted(names), sorted(aliases), loaded)).encode())
     remaining = 4 * 1024 * 1024
@@ -166,4 +262,10 @@ def revision(definition, roots, names, loaded, aliases=()):
                 raise ValueError("unit changed while reading")
         remaining -= len(data)
         digest.update(hashlib.sha256(data).digest())
-    return digest.hexdigest()
+        if path in install:
+            install[path] = data
+    try:
+        requested = install_aliases(install.values())
+    except UnicodeDecodeError:
+        requested = None
+    return digest.hexdigest(), requested

@@ -80,6 +80,7 @@ IDENTITY = (
     "can_start",
     "can_stop",
     "protected",
+    "install_blocked",
     "changed",
     "revision",
 )
@@ -95,6 +96,19 @@ def valid_service(name):
         and len(name) <= 255
         and not name.endswith("@.service")
         and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.:@-]*\.service", name) is not None
+    )
+
+
+def safe_install_alias(name, alias, unavailable):
+    instance = name.partition("@")[2]
+    if instance and alias.endswith("@.service"):
+        # systemd instantiates a template alias with the selected instance.
+        alias = alias.removesuffix(".service") + instance
+    return (
+        valid_service(alias)
+        and alias.partition("@")[2] == instance
+        and not alias.casefold().startswith(PROTECTED)
+        and alias not in unavailable
     )
 
 
@@ -156,6 +170,8 @@ def actions(item):
                 allowed.append("restart")
     elif item["can_start"]:
         allowed.append("start")
+    if item.get("install_blocked"):
+        return tuple(allowed)
     if item["file"] == "disabled":
         allowed.append("enable")
     elif item["file"] == "enabled":
@@ -290,13 +306,23 @@ class Manager:
                 (DEST + ".Manager", "UnitPath"),
                 interface="org.freedesktop.DBus.Properties",
             )[0]
-            aliases = service_config.unit_aliases(roots, name, names)
+            aliases, unavailable, primary = service_config.unit_aliases(
+                roots, name, names
+            )
             item["protected"] = any(
                 unit.casefold().startswith(PROTECTED) for unit in (*names, *aliases)
             )
-            revision.append(
-                service_config.revision(
-                    item["definition"], roots, names, loaded, aliases
+            digest, proposed = service_config.revision(
+                item["definition"], roots, name, names, loaded, aliases
+            )
+            revision.append(digest)
+            item["install_blocked"] = (
+                proposed is None
+                or primary is None
+                or not primary.samefile(item["definition"])
+                or any(
+                    not safe_install_alias(name, alias, unavailable)
+                    for alias in proposed
                 )
             )
         except (OSError, ValueError):
