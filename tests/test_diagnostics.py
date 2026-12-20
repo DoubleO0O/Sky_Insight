@@ -89,6 +89,66 @@ class DiagnosticTests(unittest.TestCase):
         (alert,) = events([start, peak])
         self.assertEqual((alert.metric, alert.peak.key), ("mem_psi", peak.key))
 
+    def test_below_threshold_readings_cannot_move_the_peak(self):
+        for metric, high, low in (
+            ("cpu_psi", {"cpu": 40, "cpu_psi": 70}, {"cpu": 60, "cpu_psi": 12}),
+            ("memory", {"memory": 99, "mem_psi": 0}, {"memory": 91, "mem_psi": 4}),
+            ("memory", {"memory": 99}, {"memory": 91, "swap_in": 900_000}),
+            ("swap_in", {"swap_in": 9 << 20}, {"mem_psi": 3, "swap_in": 2 << 20}),
+            (
+                "disk_write",
+                {"disk_write": 100 << 20},
+                {"io_psi": 1, "disk_write": 33 << 20},
+            ),
+        ):
+            for peak_index in (0, 1):
+                with self.subTest(metric=metric, high=high, order=peak_index):
+                    points = [
+                        point(i, **(high if i == peak_index else low)) for i in range(2)
+                    ]
+                    (alert,) = events(points)
+                    self.assertEqual(alert.metric, metric)
+                    self.assertIs(alert.peak, points[peak_index])
+
+    def test_peak_follows_the_plotted_direction_and_keeps_the_first_tie(self):
+        for metric, high, low in (
+            (
+                "swap_in",
+                {"swap_in": 9 << 20},
+                {"swap_in": 5 << 20, "swap_out": 6 << 20},
+            ),
+            (
+                "disk_read",
+                {"disk_read": 50 << 20},
+                {"disk_read": 30 << 20, "disk_write": 31 << 20},
+            ),
+            (
+                "disk_write",
+                {"disk_read": 20 << 20, "disk_write": 20 << 20},
+                {"disk_read": 18 << 20, "disk_write": 19 << 20},
+            ),
+            ("cpu", {"cpu": 95, "cpu_psi": 10}, {"cpu": 95, "cpu_psi": 30}),
+            ("mem_psi", {"mem_psi": 17}, {"mem_psi": 17, "memory": 99}),
+        ):
+            with self.subTest(metric=metric):
+                first = point(1, **high)
+                (alert,) = events([first, point(2, **low)])
+                self.assertEqual(alert.metric, metric)
+                self.assertIs(alert.peak, first)
+
+    def test_primary_trigger_takes_precedence_even_when_it_arrives_late(self):
+        for metric, low, high in (
+            ("cpu", {"cpu_psi": 92}, {"cpu": 85}),
+            ("mem_psi", {"swap_out": 14 << 20}, {"mem_psi": 5}),
+            ("swap_out", {"memory": 99}, {"swap_out": 1 << 20, "swap_in": 1 << 20}),
+            ("io_psi", {"disk_read": 800 << 20}, {"io_psi": 5}),
+        ):
+            with self.subTest(metric=metric):
+                second = point(2, **high)
+                (alert,) = events([point(1, **low), second])
+                self.assertEqual(alert.metric, metric)
+                self.assertIs(alert.peak, second)
+
     def test_single_process_peak_is_not_whole_machine_cpu(self):
         base = point(1, cpu=24)
         task = dataclasses.replace(base.tasks[0], cpu=186.8)

@@ -32,32 +32,45 @@ def quantity(value, unit):
     return "缺测" if value is None else f"{value:.1f} {unit}"
 
 
+@dataclass(order=True, slots=True, frozen=True)
+class Trigger:
+    """Compare only active triggers. Equal readings keep the earliest point."""
+
+    priority: int
+    value: float
+    metric: str = field(compare=False)
+
+
 def indicators(p):
-    """Each score compares the same measurement within one event type."""
-    if (p.cpu or 0) >= CPU_THRESHOLD or (p.cpu_psi or 0) >= 10:
-        yield CPU, (p.cpu or 0, p.cpu_psi or 0)
+    """Rank the measurement that the chart will actually show."""
+    if (p.cpu or 0) >= CPU_THRESHOLD:
+        yield CPU, Trigger(2, p.cpu, "cpu")
+    elif (p.cpu_psi or 0) >= 10:
+        yield CPU, Trigger(1, p.cpu_psi, "cpu_psi")
     else:
         highest = p.max_task_cpu
         if highest is not None and highest >= CPU_THRESHOLD:
-            yield SINGLE, (highest,)
-    if (
-        (p.memory or 0) >= 90
-        or (p.mem_psi or 0) >= STALL_THRESHOLD
-        or (p.swap_in or 0) >= MIB
-        or (p.swap_out or 0) >= MIB
-    ):
-        yield (
-            MEMORY,
-            (p.mem_psi or 0, (p.swap_out or 0) + (p.swap_in or 0), p.memory or 0),
+            yield SINGLE, Trigger(1, highest, "max_task_cpu")
+    if (p.mem_psi or 0) >= STALL_THRESHOLD:
+        yield MEMORY, Trigger(3, p.mem_psi, "mem_psi")
+    elif max(p.swap_in or 0, p.swap_out or 0) >= MIB:
+        metric = "swap_in" if (p.swap_in or 0) > (p.swap_out or 0) else "swap_out"
+        yield MEMORY, Trigger(2, getattr(p, metric), metric)
+    elif (p.memory or 0) >= 90:
+        yield MEMORY, Trigger(1, p.memory, "memory")
+    if (p.io_psi or 0) >= STALL_THRESHOLD:
+        yield IO, Trigger(2, p.io_psi, "io_psi")
+    elif (p.disk_read or 0) + (p.disk_write or 0) >= 32 * MIB:
+        metric = (
+            "disk_read" if (p.disk_read or 0) > (p.disk_write or 0) else "disk_write"
         )
-    traffic = (p.disk_read or 0) + (p.disk_write or 0)
-    if (p.io_psi or 0) >= STALL_THRESHOLD or traffic >= 32 * MIB:
-        yield IO, (p.io_psi or 0, traffic)
+        yield IO, Trigger(1, getattr(p, metric), metric)
     if (p.gpu or 0) >= 90:
-        yield GPU, (p.gpu,)
+        yield GPU, Trigger(1, p.gpu, "gpu")
     highest = max(p.cpu_temp or 0, p.gpu_temp or 0)
     if highest >= 90:
-        yield HEAT, (highest,)
+        metric = "cpu_temp" if (p.cpu_temp or 0) >= (p.gpu_temp or 0) else "gpu_temp"
+        yield HEAT, Trigger(1, highest, metric)
 
 
 def observation(kind, p):
@@ -184,7 +197,7 @@ class Event:
     first: object
     last: object
     peak: object
-    score: tuple
+    score: Trigger
     count: int | None = 1
     _last_probe: int | None = field(default=None, init=False, repr=False)
 
@@ -236,31 +249,7 @@ class Event:
 
     @property
     def metric(self):
-        """Display a measured trigger at the peak, even when the first trigger differed."""
-        p = self.peak
-        if self.title == SINGLE:
-            return "max_task_cpu"
-        if self.title == CPU:
-            return "cpu" if (p.cpu or 0) >= CPU_THRESHOLD else "cpu_psi"
-        if self.title == MEMORY:
-            if (p.mem_psi or 0) >= STALL_THRESHOLD:
-                return "mem_psi"
-            if max(p.swap_in or 0, p.swap_out or 0) >= MIB:
-                return "swap_in" if (p.swap_in or 0) > (p.swap_out or 0) else "swap_out"
-            return "memory"
-        if self.title == IO:
-            if (p.io_psi or 0) >= STALL_THRESHOLD:
-                return "io_psi"
-            return (
-                "disk_read"
-                if (p.disk_read or 0) > (p.disk_write or 0)
-                else "disk_write"
-            )
-        if self.title == HEAT:
-            return "cpu_temp" if (p.cpu_temp or 0) >= (p.gpu_temp or 0) else "gpu_temp"
-        if self.title == GPU:
-            return "gpu"
-        raise ValueError("Unknown pressure event")
+        return self.score.metric
 
     @property
     def assessment(self):

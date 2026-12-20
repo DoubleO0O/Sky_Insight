@@ -132,7 +132,9 @@ try:
 
     # A previous event of the same type has a different trigger. Stay in
     # the archive and keep the export selection intact when navigating.
-    archive = SimpleNamespace(points=record[:5], first=1, last=5, earlier=False, later=True)
+    archive = SimpleNamespace(
+        points=record[:5], first=1, last=5, earlier=False, later=True
+    )
     page.use_archive(archive)
     page.set_end()
     event_button("磁盘活动").emit("clicked")
@@ -142,6 +144,22 @@ try:
     assert "53.6 MiB/s" in page.readout.get_text()
     assert page.rankings[0][1].get_text() == "51.0 MiB/s"
     print("PASS archived write peak retains archive and selection")
+
+    # Busy time rises but never crosses its threshold. The waiting spike
+    # belongs to the first point, as does the corresponding process list.
+    waiting = [
+        sample(1, cpu=40, cpu_psi=70, tasks=(worker,)),
+        sample(2, cpu=60, cpu_psi=12, tasks=(other,)),
+    ]
+    page.use_archive(
+        SimpleNamespace(points=waiting, first=1, last=2, earlier=False, later=False)
+    )
+    event_button("CPU 繁忙").emit("clicked")
+    settle()
+    assert page.selected == waiting[0].key == page.points[page.index].key
+    assert page.metric == "cpu_psi" and "70.0%" in page.readout.get_text()
+    assert "writer" in page.rankings[0][0].get_text()
+    print("PASS subthreshold busy time cannot move the CPU wait peak")
 
     # A live sample can arrive between Tab and Space, or while GTK is
     # animating activation. Only the same event may keep the focused button.
