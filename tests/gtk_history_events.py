@@ -292,6 +292,26 @@ try:
     assert page.selected is None
     print("PASS switching sources separates identical event timestamps")
 
+    # Zoom away from a marked interval, then jump back to its actual peak.
+    long_page = [sample(i, cpu=70 if i == 2 else 20) for i in range(100)]
+    page.use_archive(
+        SimpleNamespace(points=long_page, first=1, last=100, earlier=False, later=False)
+    )
+    page.picker.set_selected(0)
+    page.choose_index(4)
+    page.set_start()
+    page.choose_index(0)
+    page.set_end()
+    page.choose_index(99)
+    page.zoom(2)
+    settle()
+    assert page.drawing == long_page[-25:]
+    assert page.selection() == long_page[:5] and "共 5 个采样点" in page.range_note.get_text()
+    page.peak()
+    assert page.selected == long_page[2].key and page.selection() == long_page[:5]
+    assert page.drawing == long_page[:25]
+    print("PASS zoom leaves the reversed export interval and its peak intact")
+
     app.timeline = Timeline()
     page.use_archive(None)
     settle()

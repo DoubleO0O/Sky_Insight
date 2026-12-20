@@ -361,15 +361,25 @@ class TimelineView:
         self.marks = [None, None]
         self.show()
 
-    def selection(self):
+    def selection_bounds(self):
+        """Inclusive indices in recording order, independent of zoom or clock changes."""
         if not self.points:
-            return []
+            return None
+        if not any(self.marks):
+            return 0, len(self.points) - 1
         indexes = {p.key: i for i, p in enumerate(self.points)}
         if any(mark is not None and mark not in indexes for mark in self.marks):
-            return []
+            return None
         start = indexes.get(self.marks[0], 0)
         end = indexes.get(self.marks[1], len(self.points)-1)
-        return self.points[min(start, end):max(start, end)+1]
+        return min(start, end), max(start, end)
+
+    def selection(self):
+        bounds = self.selection_bounds()
+        if bounds is None:
+            return []
+        start, end = bounds
+        return self.points[start:end + 1]
 
     def show(self):
         self.points = list(self.archive.points if self.archive else self.app.timeline.points)
@@ -567,12 +577,16 @@ class TimelineView:
             limit = max(100, limit) if self.metric == "max_task_cpu" else 100
         scale = (width - 2) / max(1, len(points)-1)
         positions = {p.key: 1 + i*scale for i, p in enumerate(points)}
-        if any(self.marks) and (selection := self.selection()):
-            left = positions.get(selection[0].key, 0)
-            right = positions.get(selection[-1].key, width)
-            ctx.set_source_rgba(*colour, .10)
-            ctx.rectangle(left, 0, right-left, height)
-            ctx.fill()
+        if any(self.marks) and (bounds := self.selection_bounds()) is not None:
+            start, end = bounds
+            first = max(0, start - self.left)
+            last = min(len(points) - 1, end - self.left)
+            if first <= last:
+                # Include one pixel on either side, even for a one-point range.
+                left, right = first * scale, 2 + last * scale
+                ctx.set_source_rgba(*colour, .10)
+                ctx.rectangle(left, 0, right - left, height)
+                ctx.fill()
         def y_coord(value):
             return height - 6 - (height - 12) * min(1, max(0, (value - low) / (limit - low)))
         ctx.set_source_rgb(*colour)
