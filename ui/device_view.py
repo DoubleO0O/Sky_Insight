@@ -101,6 +101,7 @@ class DeviceView:
         self.cpu_cells = {}
         self.footer = label("", "caption", wrap=True)
         self.widget.append(self.footer)
+        self.mode.set_sensitive(self.app.probe is not None)
         self.mode.connect("notify::selected", self.configure)
         self.tabs.connect("notify::selected", self.changed)
 

@@ -103,20 +103,33 @@ class Monitor(Gtk.Application):
             Thread(target=self.read_settings, name="sky-settings", daemon=True).start()
         self.watch_source = GLib.timeout_add(500, self.watch_feed)
         try:
-            self.feed = Feed(self.receive, emergency=self.emergency)
-            if not self.emergency:
-                from probe import INTERVAL, Probe
+            self.start_feed()
+        except (OSError, RuntimeError, MemoryError):
+            self.error("无法启动采集器，请检查可用资源和安装")
+
+    def start_feed(self, *, retry=False):
+        self.feed = Feed(self.receive, emergency=self.emergency)
+        if self.emergency:
+            return
+        from probe import INTERVAL, Probe
+        if not self.probe:
+            try:
                 self.probe = Probe(self.restored.mode if self.restored else "balanced")
-                if self.restored:
-                    from memory_session import INTERVALS
-                    self.table.pins = self.restored.pins
-                    self.devices.mode.set_selected(tuple(INTERVAL).index(self.restored.mode))
-                    self.record.interval.set_selected(INTERVALS.index(self.timeline.expected_ms))
-                    self.history_page.minutes.set_selected((15, 30, 60).index(self.timeline.minutes))
-                    self.restored = None
-                    self.open_page("history")
-        except OSError:
-            self.error("无法启动采集器，请检查安装是否完整")
+            except (OSError, RuntimeError, MemoryError):
+                self.feed.close()
+                raise
+            if "devices" in vars(self):
+                self.devices.mode.set_sensitive(True)
+        if retry:
+            self.feed.send(f"interval {self.timeline.expected_ms}")
+        if self.restored:
+            from memory_session import INTERVALS
+            self.table.pins = self.restored.pins
+            self.devices.mode.set_selected(tuple(INTERVAL).index(self.restored.mode))
+            self.record.interval.set_selected(INTERVALS.index(self.timeline.expected_ms))
+            self.history_page.minutes.set_selected((15, 30, 60).index(self.timeline.minutes))
+            self.restored = None
+            self.open_page("history")
 
     def theme(self, widget=None):
         if widget is not None:
@@ -588,16 +601,11 @@ class Monitor(Gtk.Application):
         self.last_sample = None
         self.table.request_step(restarting=True)
         try:
-            self.feed = Feed(self.receive, emergency=self.emergency)
-            if self.timeline is not None:
-                self.feed.send(f"interval {self.timeline.expected_ms}")
-                if not self.probe:
-                    from probe import Probe
-                    self.probe = Probe()
+            self.start_feed(retry=True)
             self.stream_error = None
             self.status.set_text("正在重新读取数据…")
-        except OSError:
-            self.error("无法重新启动采集器，请检查安装是否完整")
+        except (OSError, RuntimeError, MemoryError):
+            self.error("无法重新启动采集器，请检查可用资源和安装")
         return GLib.SOURCE_REMOVE
 
     def receive(self, frame):

@@ -2,10 +2,12 @@
 
 import io
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 from feed import Feed
@@ -124,3 +126,93 @@ class FeedTests(unittest.TestCase):
 
     def test_schema_mismatch_remains_distinct_from_malformed_data(self):
         self.assertEqual(read(frame(schema=2)), [{"error": "采集器版本不匹配"}])
+
+
+class FeedLifetimeTests(unittest.TestCase):
+    """Simulate resource exhaustion without touching a real process or desktop."""
+
+    def setUp(self):
+        self.child = self.enterContext(patch("feed.subprocess.Popen")).return_value
+        self.blocking = self.enterContext(patch("feed.os.set_blocking"))
+        self.thread = self.enterContext(patch("feed.Thread"))
+        self.idle = self.enterContext(patch("feed.GLib.idle_add"))
+        self.callback = Mock()
+        self.then = Mock()
+
+    def assert_reaped(self):
+        self.child.stdin.close.assert_called_once_with()
+        self.child.wait.assert_called_once_with(timeout=0.4)
+        self.child.kill.assert_not_called()
+        self.child.stdout.close.assert_called_once_with()
+        self.callback.assert_not_called()
+
+    def test_pipe_setup_error_reaps_the_new_child_before_propagating(self):
+        self.blocking.side_effect = OSError("nonblocking pipe unavailable")
+        with self.assertRaisesRegex(OSError, "nonblocking pipe"):
+            Feed(self.callback)
+        self.thread.assert_not_called()
+        self.assert_reaped()
+        self.idle.assert_not_called()
+
+    def test_reader_thread_start_failure_does_not_leave_an_emergency_engine(self):
+        self.thread.return_value.start.side_effect = RuntimeError("no threads")
+        with self.assertRaisesRegex(RuntimeError, "no threads"):
+            Feed(self.callback, emergency=True)
+        self.assert_reaped()
+        self.idle.assert_not_called()
+
+    def test_failed_reaper_start_still_schedules_one_main_loop_callback(self):
+        feed = Feed(self.callback)
+        self.thread.return_value.start.side_effect = RuntimeError("no threads")
+        feed.close(then=self.then)
+        feed.close(then=self.then)
+        self.assert_reaped()
+        self.then.assert_not_called()
+        self.idle.assert_called_once_with(self.then, True)
+
+    def test_late_start_error_cannot_reap_or_notify_twice(self):
+        feed = Feed(self.callback)
+
+        def started_before_error():
+            feed.reap(self.then)
+            raise RuntimeError("late failure")
+
+        self.thread.return_value.start.side_effect = started_before_error
+        feed.close(then=self.then)
+        self.assert_reaped()
+        self.idle.assert_called_once_with(self.then, True)
+
+    def test_normal_close_leaves_the_wait_to_the_worker(self):
+        feed = Feed(self.callback)
+        feed.close(then=self.then)
+        self.child.wait.assert_not_called()
+        self.idle.assert_not_called()
+        worker = self.thread.call_args.kwargs
+        worker["target"](*worker["args"])
+        self.assert_reaped()
+        self.idle.assert_called_once_with(self.then, True)
+
+    def test_reaper_allocation_failure_still_handles_a_stopped_child(self):
+        feed = Feed(self.callback)
+        self.thread.side_effect = MemoryError
+        self.child.wait.side_effect = [subprocess.TimeoutExpired("engine", 0.4), -9]
+        feed.close(then=self.then)
+        self.child.kill.assert_called_once_with()
+        self.assertEqual(self.child.wait.call_args_list, [call(timeout=0.4), call(timeout=1)])
+        self.child.stdout.close.assert_called_once_with()
+        self.idle.assert_called_once_with(self.then, True)
+
+    def test_reap_timeout_never_claims_a_replacement_can_start(self):
+        feed = Feed(self.callback)
+        self.thread.return_value.start.side_effect = OSError("no threads")
+        self.child.wait.side_effect = subprocess.TimeoutExpired("engine", 1)
+        feed.close(then=self.then)
+        self.child.kill.assert_called_once_with()
+        self.idle.assert_called_once_with(self.then, False)
+
+    def test_reap_error_never_loses_the_completion_callback(self):
+        feed = Feed(self.callback)
+        self.child.wait.side_effect = subprocess.TimeoutExpired("engine", 0.4)
+        self.child.kill.side_effect = PermissionError
+        feed.reap(self.then)
+        self.idle.assert_called_once_with(self.then, False)

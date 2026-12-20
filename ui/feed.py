@@ -142,6 +142,7 @@ class Feed:
         self.dropped = 0
         self.lock = Lock()
         self.closed = False
+        self._reaping = False
         self.started_ms = boot_ms()
         self.child = subprocess.Popen(
             [executable(), "--emergency-stream" if emergency else "--stream"],
@@ -151,8 +152,13 @@ class Feed:
             bufsize=65536,
             close_fds=True,
         )
-        os.set_blocking(self.child.stdin.fileno(), False)
-        Thread(target=self.read, name="sky-snapshots", daemon=True).start()
+        try:
+            os.set_blocking(self.child.stdin.fileno(), False)
+            Thread(target=self.read, name="sky-snapshots", daemon=True).start()
+        except BaseException:
+            # The caller never receives this Feed if initialization fails.
+            self.close()
+            raise
 
     def send(self, text):
         if not self.closed:
@@ -217,23 +223,38 @@ class Feed:
             self.child.stdin.close()
         except OSError:
             pass
-        if then:
-            Thread(target=self.reap, args=(then,), name="sky-reap").start()
-        else:
-            self.reap()
+        if then is not None:
+            try:
+                Thread(target=self.reap, args=(then,), name="sky-reap").start()
+                return
+            except (RuntimeError, OSError, MemoryError):
+                # No worker available. Use the same bounded wait and dispatch
+                # the result through GLib, never inline inside close().
+                pass
+        self.reap(then)
 
     def reap(self, then=None):
-        try:
-            self.child.wait(timeout=0.4)
-        except subprocess.TimeoutExpired:
-            # Only this Feed's own child. A stopped engine cannot process TERM.
-            self.child.kill()
-            try:
-                self.child.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                if then:
-                    GLib.idle_add(then, False)
+        # A failed start and a worker already entering reap must not both
+        # signal the engine or schedule two replacement samplers.
+        with self.lock:
+            if self._reaping:
                 return
-        self.child.stdout.close()
-        if then:
-            GLib.idle_add(then, True)
+            self._reaping = True
+        try:
+            try:
+                self.child.wait(timeout=0.4)
+            except subprocess.TimeoutExpired:
+                # Only this Feed's own child. A stopped engine cannot process TERM.
+                self.child.kill()
+                self.child.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            # Do not block on the reader's buffered pipe while the child is live.
+            reaped = False
+        else:
+            reaped = True
+            try:
+                self.child.stdout.close()
+            except OSError:
+                pass
+        if then is not None:
+            GLib.idle_add(then, reaped)

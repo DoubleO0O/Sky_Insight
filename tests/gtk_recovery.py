@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 installed = "--installed" in sys.argv
 if installed:
@@ -63,6 +64,23 @@ def steps(worker):
         assert app.dashboard.windows[0].board.tiles[0].number.get_text() == "已过期"
         before = len(app.timeline.points)
     print("PASS stopped stream cancels pending action and invalidates old readings", flush=True)
+    # A real replacement engine starts, but there are no threads for its
+    # reader. Only this fixture's engine should exit, and F5 must remain usable.
+    created = []
+    spawn = subprocess.Popen
+
+    def capture(*args, **kwargs):
+        process = spawn(*args, **kwargs)
+        created.append(process)
+        return process
+
+    with patch("feed.Thread", side_effect=RuntimeError), patch("feed.subprocess.Popen", capture):
+        app.refresh()
+        yield from wait(lambda: created and not app.restarting, "retry failed to finish")
+    assert len(created) == 1 and created[0].poll() is not None
+    assert created[0].stdin.closed and created[0].stdout.closed
+    assert app.feed is None and worker.poll() is None and "重新启动" in app.status.get_text()
+    print("PASS thread exhaustion reaps the real replacement engine and permits retry", flush=True)
     app.freeze.set_active(True)
     app.refresh()
     yield from wait(lambda: app.feed and app.feed is not old and app.table.latest is not None
