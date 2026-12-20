@@ -30,6 +30,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 from history import Consumer, Timeline, digest
 from model import ProcessTable, stamp
+from overview import Overview
+from screen import Tile
 from timeline_view import TimelineView
 
 
@@ -320,5 +322,22 @@ try:
     assert len(list(children(page.events_box))) == 2
     assert "未记录" in page.range_note.get_text()
     print("PASS empty history clears counts, controls and old actions")
+
+    app.bits, app.stream_error, app.last_sample = False, None, 1
+    for item in (
+        sample(1, cpu=25, disk_write=100),
+        sample(3, cpu=0, disk_write=400, gap="采样中断"),
+        sample(4, cpu=None, disk_write=None),
+    ):
+        app.timeline.remember(item)
+    overview = Overview(app)
+    overview.show()
+    board = SimpleNamespace(controller=SimpleNamespace(app=app), mini=True, editable=False)
+    tile = Tile(board, 0, {"metric": "cpu", "view": "graph", "colour": "#008800"})
+    tile.update(list(app.timeline.points))
+    assert overview.cards["disk_write"].series == [25, 100, None]
+    assert tile.series == overview.cards["cpu"].series == [25, 0, None]
+    assert tile.breaks == overview.cards["cpu"].breaks == {1}
+    print("PASS overview and monitor tile retain the first value after a gap")
 finally:
     window.destroy()

@@ -41,6 +41,7 @@ class Tile:
                             vexpand=item["view"] == "number", valign=Gtk.Align.CENTER)
         self.widget.append(self.number)
         self.series = []
+        self.breaks = ()
         self.limit = 100
         self.chart = Gtk.DrawingArea(hexpand=True, vexpand=True, content_height=24 if board.mini else 38)
         self.chart.set_draw_func(self.draw)
@@ -94,7 +95,8 @@ class Tile:
             note += "    ·    硬件按单独周期更新"
         self.widget.set_tooltip_text(note)
         if self.item["view"] == "graph":
-            self.series = [None if p.gap else getattr(p, key) for p in points]
+            self.breaks = {i for i, point in enumerate(points) if point.gap}
+            self.series = [getattr(p, key) for p in points]
             if unit == "°C":
                 floor = min(0, min(((v or 0) for v in self.series), default=0))
                 self.series = [v - floor if v is not None else None for v in self.series]
@@ -103,7 +105,7 @@ class Tile:
             self.chart.queue_draw()
 
     def draw(self, _area, cr, width, height):
-        plot(cr, width, height, self.series, self.colour, self.limit)
+        plot(cr, width, height, self.series, self.colour, self.limit, breaks=self.breaks)
 
 
 class Board:

@@ -26,9 +26,9 @@ def button(title, callback, tip=None, icon=None, toggle=False):
     return obj
 
 
-def plot(context, width, height, series, colour, ceiling=100):
-    """Draw an area and a line per contiguous run. Missing data leaves a gap."""
-    if len(series) < 2 or ceiling <= 0:
+def plot(context, width, height, series, colour, ceiling=100, *, breaks=()):
+    """A break starts a new run at this index. Only None discards a reading."""
+    if not series or ceiling <= 0:
         return
     context.set_line_width(2)
     context.set_line_join(1)
@@ -38,18 +38,18 @@ def plot(context, width, height, series, colour, ceiling=100):
     start = None
     last = 0
     for i, value in enumerate([*series, None]):
+        if start is not None and (value is None or i in breaks):
+            context.set_source_rgba(*colour, 0.96)
+            context.stroke_preserve()
+            context.line_to(last, floor)
+            context.line_to(start, floor)
+            context.close_path()
+            context.set_source_rgba(*colour, 0.12)
+            context.fill()
+            start = None
         if value is None:
-            if start is not None:
-                context.set_source_rgba(*colour, 0.96)
-                context.stroke_preserve()
-                context.line_to(last, floor)
-                context.line_to(start, floor)
-                context.close_path()
-                context.set_source_rgba(*colour, 0.12)
-                context.fill()
-                start = None
             continue
-        last = 1 + (width - 2) * i / (n - 1)
+        last = 1 + (width - 2) * i / (n - 1) if n > 1 else width / 2
         y = floor - min(1.0, max(0.0, value / ceiling)) * (height - 5)
         if start is None:
             start = last
@@ -73,16 +73,18 @@ class Metric:
         self.chart.set_draw_func(self.draw)
         self.widget.append(self.chart)
         self.series = []
+        self.breaks = ()
         self.colour = colour
 
-    def update(self, value, note, series):
+    def update(self, value, note, series, *, breaks=()):
         self.value.set_text(value)
         self.note.set_text(note)
         self.series = series
+        self.breaks = breaks
         self.chart.queue_draw()
 
     def draw(self, area, context, width, height):
-        plot(context, width, height, self.series, self.colour)
+        plot(context, width, height, self.series, self.colour, breaks=self.breaks)
 
 
 class Slot(GObject.Object):

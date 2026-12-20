@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ gi.require_version("Gtk", "4.0")
 from history import digest
 from test_history import sample
 from timeline_view import TimelineView
+from widgets import plot
 
 
 def render(view, width=242, height=112):
@@ -83,3 +85,33 @@ class ChartTests(unittest.TestCase):
         self.page.marks[0] = ("expired", 0, 0)
         self.assertEqual(self.page.selection(), [])
         self.assertFalse(row(render(self.page), 12)[41])
+
+    def test_history_preserves_an_isolated_peak_and_a_zero_after_a_gap(self):
+        page = self.page
+        page.points = page.drawing = [
+            replace(page.points[i], cpu=value, gap="resume" if i == 2 else None)
+            for i, value in enumerate((None, 95, 0, None, 20))
+        ]
+        page.left, page.index = 0, 4
+        image = render(page)
+        # The cursor is at the last point. A missing neighbor must not erase
+        # the peak, and the new baseline is a real zero, not a missing value.
+        self.assertGreater(row(image, 11)[61], 140)
+        self.assertGreater(row(image, 106)[121], 140)
+        self.assertLess(max(row(image, y)[91] for y in range(112)), 50)
+
+    def test_single_sample_is_visible_in_a_compact_chart(self):
+        for value in (0, 90):
+            with self.subTest(value=value):
+                image = cairo.ImageSurface(cairo.FORMAT_A8, 122, 105)
+                plot(cairo.Context(image), 122, 105, [value], (0, 0, 1))
+                self.assertGreater(row(image, 103 - value)[61], 140)
+
+    def test_compact_chart_keeps_gap_sample_at_its_real_position(self):
+        image = cairo.ImageSurface(cairo.FORMAT_A8, 122, 105)
+        plot(cairo.Context(image), 122, 105, [90, 0, 50, None, 70], (0, 0, 1), breaks={1})
+        self.assertGreater(row(image, 13)[1], 140)
+        self.assertGreater(row(image, 103)[31], 140)
+        self.assertGreater(row(image, 33)[121], 140)
+        for x in (16, 91):
+            self.assertFalse(any(row(image, y)[x] for y in range(105)))

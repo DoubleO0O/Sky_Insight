@@ -184,12 +184,13 @@ class Overview:
             "gpu": (percent(point.gpu), point.sources[2] or "尚无可用设备读数"),
             "cpu_psi": (percent(point.cpu_psi), f"1 分钟负载 {load[0]:.2f}" if load else "负载不可用"),
         }
+        breaks = {i for i, point in enumerate(recent) if point.gap}
         for metric, card in self.cards.items():
-            series = [None if p.gap else getattr(p, metric) for p in recent]
+            series = [getattr(p, metric) for p in recent]
             if metric in ("disk_write", "net_down"):
                 limit = max(1, max((v or 0 for v in series), default=1))
                 series = [100*v/limit if v is not None else None for v in series]
-            card.update(*readings[metric], series)
+            card.update(*readings[metric], series, breaks=breaks)
         for metric, group in self.rows.items():
             self.show_ranking(metric, group, table)
         if self.app.stream_error:

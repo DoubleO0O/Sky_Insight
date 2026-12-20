@@ -592,6 +592,7 @@ class TimelineView:
         ctx.set_source_rgb(*colour)
         ctx.set_line_width(2)
         ctx.set_line_join(1)
+        ctx.set_line_cap(1)
         active = False
         for p in aggregate(points, max(10, width), self.metric):
             value = getattr(p, self.metric)
@@ -600,11 +601,11 @@ class TimelineView:
             if value is None:
                 continue
             x, y = positions[p.key], y_coord(value)
-            if active:
-                ctx.line_to(x, y)
-            else:
+            if not active:
                 ctx.move_to(x, y)
                 active = True
+            # The round cap of a zero-length segment keeps a lone sample visible.
+            ctx.line_to(x, y)
         ctx.stroke()
         focus = self.points[self.index]
         x = positions[focus.key]
