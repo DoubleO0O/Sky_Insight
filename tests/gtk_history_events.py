@@ -417,6 +417,38 @@ try:
     assert pinned.net_down == 1_000_000 and pinned.tasks[0].rss == 1_000_000_000
     print("PASS unit switches refresh archive values, leaders and event cards in place")
 
+    # A device or pressure reading can have a different unit and denominator
+    # from its accompanying process ranking. A search must preserve both.
+    workers = tuple(replace(worker, pid=100 + i, cpu=132.7 - i) for i in range(7))
+    matched = sample(4, gpu=97, sensor_ms=base.wall_ms + 4000, tasks=workers)
+    page.use_archive(SimpleNamespace(points=[matched], first=1, last=1, earlier=False, later=False))
+    page.picker.set_selected(tuple(CHARTS).index("gpu"))
+    page.lookup.set_text("writer")
+    page.find_task()
+    assert "97.0%" in page.readout.get_text() and page.rankings[0][1].get_text() == "132.7%"
+    for metric, heading in [
+        ("gpu", "同期进程 CPU 排行（单核 100%）"),
+        ("net_up", "同期进程 CPU 排行（单核 100%）"),
+        ("cpu_psi", "同期进程 CPU 排行（单核 100%）"),
+        ("memory", "同期进程 RSS 排行"),
+        ("disk_read", "同期读取排行"),
+        ("disk_write", "同期写入排行"),
+        ("io_psi", "同期读写合计排行"),
+    ]:
+        page.picker.set_selected(tuple(CHARTS).index(metric))
+        assert page.tasks_title.get_text() == heading, (metric, page.tasks_title.get_text())
+        assert page.match_note.get_visible() and "匹配 7 项" in page.match_note.get_text()
+        assert "前 5" in page.match_note.get_text()
+    for token, count in [("105", 1), ("absent", 0)]:
+        page.lookup.set_text(token)
+        page.find_task()
+        assert page.match_note.get_text() == f"此时匹配 {count} 项"
+        assert len(page.ranked_tasks) == count
+    page.lookup.set_text("")
+    page.find_task()
+    assert not page.match_note.get_visible() and not page.match_note.get_text()
+    print("PASS filtering preserves ranking units and identifies truncated results")
+
     app.timeline = Timeline()
     page.use_archive(None)
     settle()

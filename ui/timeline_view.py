@@ -189,8 +189,10 @@ class TimelineView:
         details = self.details = box(spacing=12, homogeneous=True)
         tasks = box(True, 8, "surface")
         tasks.add_css_class("history-panel")
-        self.tasks_title = label("当时的主要进程", "section-title")
+        self.tasks_title = label("当时的主要进程", "section-title", wrap=True)
         tasks.append(self.tasks_title)
+        self.match_note = label("", "caption", wrap=True, visible=False)
+        tasks.append(self.match_note)
         self.rankings = []
         for _ in range(TOP):
             row = box(spacing=8)
@@ -400,6 +402,8 @@ class TimelineView:
             self.index = 0
             self.follow.set_sensitive(self.archive is not None)
             self.foot.set_text("")
+            self.match_note.set_visible(False)
+            self.match_note.set_text("")
             self.chart.queue_draw()
             for value in (self.readout, self.first, self.last, self.limit, self.findings,
                           self.explanation, self.tasks_title):
@@ -471,7 +475,12 @@ class TimelineView:
             title = {"disk_read": "同期读取排行", "disk_write": "同期写入排行", "io_psi": "同期读写合计排行"}[self.metric]
         else:
             title = "同期进程 CPU 排行（单核 100%）"
-        self.tasks_title.set_text(f"此时匹配 {len(tasks)} 项 · 前 {TOP} 名" if self.query else title)
+        self.tasks_title.set_text(title)
+        note = f"此时匹配 {len(tasks)} 项" if self.query else ""
+        if note and len(tasks) > TOP:
+            note += f" · 显示前 {TOP} 名"
+        self.match_note.set_text(note)
+        self.match_note.set_visible(bool(note))
         for index, (name, amount) in enumerate(self.rankings):
             if index >= len(self.ranked_tasks):
                 name.set_text("")
