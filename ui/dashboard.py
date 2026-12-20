@@ -108,7 +108,10 @@ class Dashboard:
         self.message = label("正在读取本地布局…", "caption", wrap=True)
         self.widget.append(self.message)
         self.widget.set_sensitive(False)
-        Thread(target=self.load, name="sky-screens-load", daemon=True).start()
+        try:
+            Thread(target=self.load, name="sky-screens-load", daemon=True).start()
+        except (OSError, RuntimeError, MemoryError):
+            self.ready(defaults(), "无法启动布局读取。本次使用默认布局，未覆盖原文件。")
 
     @property
     def profile(self):
@@ -126,6 +129,7 @@ class Dashboard:
             return
         self.data = data
         self.widget.set_sensitive(True)
+        self.save_button.set_sensitive(self.file.loaded)
         self.busy = False
         self.restore.set_active(data["restore"])
         self.reset()
@@ -360,7 +364,7 @@ class Dashboard:
 
         try:
             Thread(target=work, name="sky-screens-save", daemon=True).start()
-        except RuntimeError:
+        except (OSError, RuntimeError, MemoryError):
             self.saved(finish, "无法启动保存任务，请稍后再试。")
 
     def saved(self, finish, message):

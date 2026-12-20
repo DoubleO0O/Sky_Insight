@@ -188,7 +188,7 @@ class Background:
 
         try:
             Thread(target=work, name="sky-login", daemon=True).start()
-        except RuntimeError:
+        except (OSError, RuntimeError, MemoryError):
             error = "无法启动登录设置任务，请稍后再试。"
             self.login_ready(None, True, error, finish, error)
 

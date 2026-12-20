@@ -29,6 +29,19 @@ class Storage:
 
 
 class RecordingTests(unittest.TestCase):
+    def test_writer_start_failure_is_visible_and_leaves_the_archive_unopened(self):
+        for error in (RuntimeError, OSError, MemoryError):
+            with self.subTest(error=error), patch("recording.open_file") as opening:
+                recorder = Recorder("/sample", Policy())
+                with patch.object(recorder.thread, "start", side_effect=error):
+                    recorder.start()
+                self.assertFalse(recorder.active)
+                self.assertTrue(recorder.failure)
+                self.assertIn("无法启动", recorder.status())
+                recorder.offer(point(1))
+                self.assertTrue(recorder.queue.empty())
+                opening.assert_not_called()
+
     def test_delay_pause_and_stop_do_not_create_backfilled_samples(self):
         store = Storage()
         recorder = Recorder("/sample", Policy(period=3))

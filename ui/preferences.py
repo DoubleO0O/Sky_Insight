@@ -169,7 +169,7 @@ class DisplaySettings:
 
         try:
             Thread(target=write, name="sky-display-save", daemon=True).start()
-        except RuntimeError:
+        except (OSError, RuntimeError, MemoryError):
             self.saved(finish, "无法启动保存任务，请稍后再试。")
 
     def saved(self, finish, message):

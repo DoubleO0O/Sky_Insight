@@ -331,7 +331,7 @@ class RecordView:
 
         try:
             Thread(target=work, name="sky-archive-read", daemon=True).start()
-        except RuntimeError:
+        except (OSError, RuntimeError, MemoryError):
             self.complete("无法启动记录任务，请稍后再试。", finish)
 
     def complete(self, value, finish):

@@ -31,10 +31,17 @@ class Reader:
         self.cancel = token
 
         def worker():
-            result = work(token)
+            try:
+                result = work(token)
+            except (OSError, RuntimeError, MemoryError):
+                result = {"error": "任务未能完成，请重新核对当前状态"}
             GLib.idle_add(self.deliver, token, done, result)
 
-        Thread(target=worker, name="sky-lookup", daemon=True).start()
+        try:
+            Thread(target=worker, name="sky-lookup", daemon=True).start()
+        except (OSError, RuntimeError, MemoryError):
+            # Even a failed start must respect cancellation and replacement.
+            GLib.idle_add(self.deliver, token, done, {"error": "未能启动操作，请检查可用资源。"})
 
     def run(self, token, request):
         try:

@@ -98,14 +98,18 @@ class Monitor(Gtk.Application):
         self.window.present()
         if self.emergency:
             self.search.grab_focus()
-        else:
-            from threading import Thread
-            Thread(target=self.read_settings, name="sky-settings", daemon=True).start()
         self.watch_source = GLib.timeout_add(500, self.watch_feed)
         try:
             self.start_feed()
         except (OSError, RuntimeError, MemoryError):
             self.error("无法启动采集器，请检查可用资源和安装")
+        if not self.emergency:
+            from threading import Thread
+            try:
+                Thread(target=self.read_settings, name="sky-settings", daemon=True).start()
+            except (OSError, RuntimeError, MemoryError):
+                # Keep the live feed and leave unread preferences untouched.
+                self.display_settings.loaded(None)
 
     def start_feed(self, *, retry=False):
         self.feed = Feed(self.receive, emergency=self.emergency)
@@ -813,6 +817,8 @@ class Monitor(Gtk.Application):
             else:
                 self.reopen_feed(not self.feed or self.feed.child.poll() is not None)
             return
+        if self.probe:
+            self.probe.retry()
         if self.current_page == "links":
             self.links.reload()
             return

@@ -99,11 +99,27 @@ class Probe:
         self.last = {}
         self.sleep_offset = None
         self.child = None
-        self.worker = Thread(target=self._work, name="sky-hardware", daemon=True)
-        self.worker.start()
+        self.worker = None
+        self.retry()
+
+    def retry(self):
+        """Retry only on explicit refresh. Hardware must not block process sampling."""
+        with self.lock:
+            if self.closed or self.worker is not None:
+                return
+            try:
+                worker = Thread(target=self._work, name="sky-hardware", daemon=True)
+                worker.start()
+            except (OSError, RuntimeError, MemoryError):
+                return
+            self.worker = worker
 
     def snapshot(self):
         with self.lock:
+            if self.worker is None:
+                error = "硬件探测未启动，按 F5 重试"
+                state = "GPU 监控已关闭" if self.mode == "off" else error
+                return {"mode": self.mode, "gpu_state": state, "error": error}
             now = self._check_clock()
             return current(self.last, self.mode, now)
 
@@ -205,4 +221,5 @@ class Probe:
         with self.lock:
             self.closed = True
             self.wake.set()
-        self.worker.join(timeout=1)
+        if self.worker is not None:
+            self.worker.join(timeout=1)

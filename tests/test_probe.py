@@ -27,9 +27,46 @@ def sample(t, row):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_no_worker_does_not_probe_or_change_mode_until_explicit_retry(self):
+        ready = threading.Event()
+        with patch("probe.Thread", side_effect=RuntimeError) as denied:
+            probe = Probe(notify=ready.set)
+            self.assertIn("F5", probe.snapshot()["error"])
+            self.assertNotIn("gpu_busy", probe.snapshot())
+            probe.configure("off")
+            self.assertIn("已关闭", probe.snapshot()["gpu_state"])
+            self.assertEqual(denied.call_count, 1)
+        modes = []
+
+        def read(probe, mode):
+            modes.append(mode)
+            return {"mode": mode, "time": time.clock_gettime(time.CLOCK_BOOTTIME)}
+
+        with patch.object(Probe, "_run", read):
+            try:
+                probe.retry()
+                self.assertTrue(ready.wait(3))
+                worker = probe.worker
+                self.assertNotIn("error", probe.snapshot())
+                probe.retry()
+                self.assertIs(probe.worker, worker)
+                self.assertEqual(modes, ["off"])
+            finally:
+                probe.close()
+        self.assertFalse(worker.is_alive())
+
+    def test_closing_a_probe_that_never_started_prevents_late_retry(self):
+        with patch("probe.Thread", side_effect=MemoryError) as denied:
+            probe = Probe(mode="off")
+            probe.close()
+            probe.retry()
+            self.assertIsNone(probe.worker)
+            self.assertEqual(denied.call_count, 1)
+
     def test_delayed_clock_read_does_not_discard_live_values_or_restart_the_probe(self):
         # The thread was descheduled between the two clock reads, without a suspend.
         probe = Probe.__new__(Probe)
+        probe.worker = threading.current_thread()
         probe.lock = threading.Lock()
         probe.wake = threading.Event()
         probe.mode = "balanced"

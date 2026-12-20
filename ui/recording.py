@@ -50,7 +50,12 @@ class Recorder:
 
     def start(self):
         self.message = "正在检查记录文件…"
-        self.thread.start()
+        try:
+            self.thread.start()
+        except (OSError, RuntimeError, MemoryError):
+            self.failure = True
+            self.message = "无法启动长期记录，请检查可用资源后重试。"
+            self.stop_event.set()
 
     def pause(self, enabled):
         self.paused = enabled
