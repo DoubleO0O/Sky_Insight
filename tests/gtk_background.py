@@ -3,12 +3,14 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 from pathlib import Path
+from unittest.mock import patch
 
 installed = "--installed" in sys.argv
 if installed:
@@ -86,6 +88,20 @@ def steps():
     yield from wait(lambda: len(app.timeline.points) >= 4, "history not seeded")
     assert app.keep
     print("PASS confirmed background option and original foreground history", flush=True)
+    if "--disconnect" in sys.argv:
+        for target, failure in (
+            ("memory_session.MemorySession", MemoryError),
+            ("threading.Thread.start", RuntimeError),
+            ("memory_session.MemorySession.seal", OverflowError),
+        ):
+            prior = app.timeline.points[-1].key
+            with patch(target, side_effect=failure):
+                app.begin_transfer()
+                yield from wait(lambda: not app.transferring, "handoff did not recover")
+            assert app.keep and app.window.get_sensitive() and app.transfer is None
+            assert "仍在继续" in controls.status.get_text()
+            yield from wait(lambda key=prior: app.timeline.points[-1].key != key, "sampling did not resume")
+        print("PASS transfer setup and seal failures keep the foreground responsive", flush=True)
     app.window.close()
 
 
@@ -131,6 +147,28 @@ def wait_status(value):
     raise AssertionError((value, status))
 
 
+def disconnect(proc):
+    # A pidfd pins the one engine owned by this fixture in the disposable guest.
+    assert installed and os.geteuid() != 0 and proc.poll() is None
+    children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+    child, = children.read_text().split()
+    fd = os.pidfd_open(int(child))
+    try:
+        assert proc.poll() is None and children.read_text().split() == [child]
+        assert Path(f"/proc/{child}/exe").samefile(directory / "sky-insight-engine")
+        assert Path(f"/proc/{child}/cmdline").read_bytes().split(b"\0")[1:] == [b"--stream", b""]
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+    finally:
+        os.close(fd)
+    kept = wait_status("后台采样已过期")
+    missing = subprocess.run([*command, "--sampling-status"], capture_output=True, timeout=5, check=False)
+    assert missing.returncode == 1 and "尚无有效采样状态" in missing.stdout.decode()
+    assert proc.poll() is None and not children.read_text().strip()
+    assert kept > 0
+    print("PASS disconnected sampler no longer reports live data, history retained", kept, flush=True)
+    return kept
+
+
 def fixture():
     proc = subprocess.Popen([sys.executable, "-Bu", *sys.argv, "--fixture"])
     try:
@@ -151,6 +189,10 @@ def fixture():
         pss = sum(int(next(s for s in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
                            if s.startswith("Pss:")).split()[1]) for pid in [proc.pid, *children])
         print("PASS one sampler, no GTK mappings, short-run PSS KiB", pss, flush=True)
+        if installed and "--disconnect" in sys.argv:
+            kept = disconnect(proc)
+            assert kept >= during
+            during = kept
         cli()
         reopened = wait_status("已允许本次关窗后记录")
         assert reopened >= during
@@ -187,6 +229,8 @@ with tempfile.TemporaryDirectory() as temp:
     with subprocess.Popen([sys.executable, "-Bu", *sys.argv, "--fixture"]) as other:
         try:
             wait_status("后台记录中")
+            if installed and "--disconnect" in sys.argv:
+                disconnect(other)
             cli("--stop-background")
             assert other.wait(timeout=8) == 0
             wait_status("没有运行")

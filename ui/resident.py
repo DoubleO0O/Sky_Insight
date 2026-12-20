@@ -25,6 +25,7 @@ class Resident(Gio.Application):
         self.session = session
         self.sampling = SamplingStatus(self)
         self.feed = None
+        self.watch = None
         self.opening = False
         self.transfer = None
         self.notified = False
@@ -43,27 +44,33 @@ class Resident(Gio.Application):
     def do_activate(self):
         if self.closing or self.opening:
             return
-        if self.feed is not None:
+        # A held session can outlive its sampler. Activation must still reopen
+        # the existing history instead of starting a second background session.
+        if self.watch is not None:
             self.opening = True
-            Thread(target=self.export, name="sky-reopen", daemon=True).start()
+            try:
+                Thread(target=self.export, name="sky-reopen", daemon=True).start()
+            except (RuntimeError, OSError, MemoryError):
+                self.ready(None)
             return
         bus = self.get_dbus_connection()
         if not bus:
             self.quit()
             return
         self.hold()
+        self.watch = Gio.bus_watch_name_on_connection(
+            bus, "org.freedesktop.Notifications", Gio.BusNameWatcherFlags.NONE,
+            self.notify_user, None)
+        bus.connect("closed", lambda *_: self.stop())
         try:
             self.feed = Feed(self.sample)
             self.feed.send(f"interval {self.session.line.expected_ms}")
             self.last_sample = self.feed.started_ms
             self.sampling_timer = GLib.timeout_add(1000, self.watch_feed)
-        except OSError:
-            self.stop()
-            return
-        self.watch = Gio.bus_watch_name_on_connection(
-            bus, "org.freedesktop.Notifications", Gio.BusNameWatcherFlags.NONE,
-            self.notify_user, None)
-        bus.connect("closed", lambda *_: self.stop())
+        except (OSError, RuntimeError, MemoryError):
+            self.feed_failed()
+            if self.closing:
+                return
         if Path(__file__).resolve().parent == Path("/usr/lib/sky-insight"):
             GLib.timeout_add_seconds(5, self.check_install)
 
@@ -73,27 +80,48 @@ class Resident(Gio.Application):
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
-    def notify_user(self, *_):
+    def notify_user(self, *_, retry=False):
         if not self.closing:
-            note = Gio.Notification.new("天空洞察正在后台记录")
-            note.set_body("仅保留内存历史。点击重新打开，或停止本次记录。")
+            if retry:
+                note = Gio.Notification.new("暂时无法打开历史")
+                note.set_body("请检查可用内存后重试，或停止本次记录。")
+            elif self.feed is None:
+                note = Gio.Notification.new("天空洞察后台采样已中断")
+                note.set_body("已保留内存历史。重新打开可回看并恢复采样，或停止本次记录。")
+            else:
+                note = Gio.Notification.new("天空洞察正在后台记录")
+                note.set_body("仅保留内存历史。点击重新打开，或停止本次记录。")
             note.set_default_action("app.show")
             note.add_button("停止本次后台记录", "app.stop-background")
             self.send_notification("background", note)
             self.notified = True
 
-    def watch_feed(self):
+    def mark_delayed(self):
         line = self.session.line
-        if not self.opening and not self.closing and not fresh(self.last_sample, line.expected_ms):
-            self.sampling.invalidate()
-            line.next_gap = "后台采样中断"
-            self.status.set_state(GLib.Variant("(su)", ("delayed", len(line.points))))
+        self.sampling.invalidate()
+        line.next_gap = "后台采样中断"
+        self.status.set_state(GLib.Variant("(su)", ("delayed", len(line.points))))
+
+    def watch_feed(self):
+        if not self.opening and not self.closing and not fresh(self.last_sample, self.session.line.expected_ms):
+            self.mark_delayed()
         return GLib.SOURCE_CONTINUE
 
-    def sample(self, frame):
-        if "error" in frame:
+    def feed_failed(self):
+        if not self.session.line.points and not self.opening:
             self.stop()
-        elif not self.opening and not self.closing:
+            return
+        self.mark_delayed()
+        self.close_feed()
+        if self.notified:
+            self.notify_user()
+
+    def sample(self, frame):
+        if self.closing or self.feed is None:
+            return
+        if "error" in frame:
+            self.feed_failed()
+        elif not self.opening:
             self.last_sample = frame["elapsed_ms"]
             if not fresh(self.last_sample, self.session.line.expected_ms):
                 self.watch_feed()
@@ -106,7 +134,7 @@ class Resident(Gio.Application):
     def export(self):
         try:
             fd = self.session.seal()
-        except (ValueError, OSError, SessionError):
+        except (ValueError, TypeError, OverflowError, OSError, SessionError, MemoryError):
             fd = None
         GLib.idle_add(self.ready, fd)
 
@@ -119,11 +147,19 @@ class Resident(Gio.Application):
             self.stop()
         else:
             self.opening = False
-            if self.notified:
-                note = Gio.Notification.new("暂时无法打开历史")
-                note.set_body("后台记录仍在继续。请检查可用内存或从应用菜单停止本次记录。")
-                self.send_notification("background", note)
+            if self.feed is None and not self.session.line.points:
+                self.stop()
+            elif self.notified:
+                self.notify_user(retry=True)
         return GLib.SOURCE_REMOVE
+
+    def close_feed(self):
+        if self.sampling_timer:
+            GLib.source_remove(self.sampling_timer)
+            self.sampling_timer = None
+        if self.feed:
+            self.feed.close()
+            self.feed = None
 
     def stop(self):
         if self.closing:
@@ -131,14 +167,10 @@ class Resident(Gio.Application):
         self.closing = True
         if self.notified:
             self.withdraw_notification("background")
-        if hasattr(self, "watch"):
+        if self.watch is not None:
             Gio.bus_unwatch_name(self.watch)
-        if self.sampling_timer:
-            GLib.source_remove(self.sampling_timer)
-            self.sampling_timer = None
-        if self.feed:
-            self.feed.close()
-            self.feed = None
+            self.watch = None
+        self.close_feed()
         self.quit()
 
 

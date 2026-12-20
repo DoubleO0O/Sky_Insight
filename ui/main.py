@@ -482,16 +482,19 @@ class Monitor(Gtk.Application):
         self.transferring = True
         self.window.set_sensitive(False)
         self.status.set_text("正在切换到后台…")
-        state = MemorySession(self.timeline, self.table.pins, self.probe.mode if self.probe else "off")
 
         def prepare():
             try:
                 fd = state.seal()
-            except (ValueError, OSError, SessionError):
+            except (ValueError, TypeError, OverflowError, OSError, SessionError, MemoryError):
                 fd = None
             GLib.idle_add(self.transfer_ready, fd)
 
-        Thread(target=prepare, name="sky-background", daemon=True).start()
+        try:
+            state = MemorySession(self.timeline, self.table.pins, self.probe.mode if self.probe else "off")
+            Thread(target=prepare, name="sky-background", daemon=True).start()
+        except (RuntimeError, OSError, SessionError, MemoryError):
+            self.transfer_ready(None)
 
     def transfer_ready(self, fd):
         self.transferring = False
@@ -504,7 +507,8 @@ class Monitor(Gtk.Application):
             if self.window:
                 self.window.set_sensitive(True)
                 self.open_page("record")
-                self.record.background.status.set_text("已取消切换或当前内存不足。实时记录仍在继续。")
+                detail = "实时记录仍在继续。" if self.samples_current() else "已保留历史，请按 F5 重试采样。"
+                self.record.background.status.set_text("未切换到后台。" + detail)
         return GLib.SOURCE_REMOVE
 
     def quit_completely(self):
@@ -518,7 +522,7 @@ class Monitor(Gtk.Application):
             self.record.drain()
             if self.writes.defer_close():
                 return True
-        if self.keep and self.feed and self.feed.child.poll() is None:
+        if self.keep and (self.timeline.points or (self.feed and self.feed.child.poll() is None)):
             self.begin_transfer()
             return True
         if not self.emergency:
