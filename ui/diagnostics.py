@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass, field
+from functools import partial
 
 from model import percent, size, stamp
 
@@ -24,8 +25,8 @@ TIPS = {
 }
 
 
-def rate(value):
-    return "缺测" if value is None else f"{size(value)}/s"
+def rate(value, binary=True):
+    return "缺测" if value is None else f"{size(value, binary)}/s"
 
 
 def quantity(value, unit):
@@ -73,7 +74,7 @@ def indicators(p):
         yield HEAT, Trigger(1, highest, metric)
 
 
-def observation(kind, p):
+def observation(kind, p, binary=True):
     if kind == CPU:
         return f"忙碌 {percent(p.cpu)}，等待 {percent(p.cpu_psi)}"
     if kind == SINGLE:
@@ -81,10 +82,13 @@ def observation(kind, p):
     if kind == MEMORY:
         return (
             f"占用 {percent(p.memory)}，停顿 {percent(p.mem_psi)}，"
-            f"换入 {rate(p.swap_in)}，换出 {rate(p.swap_out)}"
+            f"换入 {rate(p.swap_in, binary)}，换出 {rate(p.swap_out, binary)}"
         )
     if kind == IO:
-        return f"读取 {rate(p.disk_read)}，写入 {rate(p.disk_write)}，停顿 {percent(p.io_psi)}"
+        return (
+            f"读取 {rate(p.disk_read, binary)}，写入 {rate(p.disk_write, binary)}，"
+            f"停顿 {percent(p.io_psi)}"
+        )
     if kind == HEAT:
         return f"CPU {quantity(p.cpu_temp, '°C')}，GPU {quantity(p.gpu_temp, '°C')}"
     return f"设备忙碌最高 {percent(p.gpu)}"
@@ -137,7 +141,7 @@ def missing(p):
     return "、".join(name for name, value in fields if value is None)
 
 
-def related(kind, p):
+def related(kind, p, binary=True):
     if kind in (GPU, HEAT):
         return "不可将设备读数分摊到进程"
     if kind == IO:
@@ -145,14 +149,14 @@ def related(kind, p):
         def score(task):
             return task.io_rate or 0
 
-        formatter = rate
+        formatter = partial(rate, binary=binary)
         label = "同期读写"
     elif kind == MEMORY:
 
         def score(task):
             return task.rss or 0
 
-        formatter = size
+        formatter = partial(size, binary=binary)
         label = "同期 RSS"
     else:
 
@@ -171,18 +175,18 @@ def related(kind, p):
     )
 
 
-def evidence(point):
+def evidence(point, binary=True):
     if point is None:
         return []
     return [
-        (kind, observation(kind, point), TIPS[kind]) for kind, _ in indicators(point)
+        (kind, observation(kind, point, binary), TIPS[kind]) for kind, _ in indicators(point)
     ]
 
 
-def describe(point):
+def describe(point, binary=True):
     if point is None:
         return "此时段没有采样数据"
-    findings = evidence(point)
+    findings = evidence(point, binary)
     if not findings:
         return "所选采样点未触发压力阈值"
     return "\n".join(

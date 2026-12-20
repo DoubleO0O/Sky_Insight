@@ -198,6 +198,6 @@ class Overview:
         scale = "整机 100%" if table.normalized else "单核 100%"
         self.explanation.set_text(f"进程 CPU 按{scale}显示。RSS 包含共享页。缺测显示为横线，图表在采样中断处断开。")
         self.timestamp.set_text(f"{stamp(recent[0].wall_ms)} – {stamp(point.wall_ms)}    ·    {len(frame['processes'])} 个进程")
-        alerts = evidence(point)
+        alerts = evidence(point, table.binary)
         self.alert.set_text("    ".join(f"{title}  {reading}" for title, reading, _ in alerts)
                             or "当前采样点没有超过压力阈值的指标")

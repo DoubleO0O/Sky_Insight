@@ -1,7 +1,8 @@
 """Interactive, read-only timeline. No controls from the live process table."""
 from datetime import datetime
 
-from diagnostics import context, missing, quantity
+from devices import speed
+from diagnostics import context, missing, observation, quantity, related
 from gi.repository import Gtk, Pango
 from history import (
     METRICS,
@@ -23,7 +24,7 @@ MEMORY_CHARTS = ("memory", "mem_psi", "swap_out", "swap_in")
 IO_CHARTS = ("disk_read", "disk_write", "io_psi")
 
 
-def reading(point, metric):
+def reading(point, metric, binary=True, bits=False):
     value = getattr(point, metric, None)
     if value is None:
         if metric == "cpu" and point.cpu_warning:
@@ -32,7 +33,9 @@ def reading(point, metric):
     unit = CHARTS[metric][1]
     if unit in ("°C", "MHz"):
         return quantity(value, unit)
-    return percent(value) if unit == "%" else f"{size(value)}/s"
+    if unit == "%":
+        return percent(value)
+    return speed(value, binary, bits and metric in ("net_up", "net_down"))
 
 
 def task_value(task, metric):
@@ -47,12 +50,12 @@ def task_value(task, metric):
     return task.cpu
 
 
-def format_task(task, metric):
+def format_task(task, metric, binary=True):
     value = task_value(task, metric)
     if metric in MEMORY_CHARTS:
-        return size(value)
+        return size(value, binary)
     if metric in IO_CHARTS:
-        return "—" if value is None else f"{size(value)}/s"
+        return speed(value, binary)
     return percent(value)
 
 
@@ -80,24 +83,27 @@ class PressureRow:
         self.info.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self.widget.append(self.info)
         self.target = None
+        self.binary = None
 
-    def update(self, alert):
+    def update(self, alert, binary):
         heading = f"{alert.title}   ·   {alert.assessment}   ·   {alert.duration}"
         if self.heading.get_text() != heading:
             self.heading.set_text(heading)
         metric = alert.metric
         target = (alert.peak.key, metric)
-        if self.target == target:
+        if self.target == target and self.binary == binary:
             return
         self.target = target
+        self.binary = binary
         when = stamp(alert.peak.measured_at(metric))
         tip = f"转到 {when} 的{CHARTS[metric][0]}并显示同期排行"
         self.button.set_tooltip_text(tip)
         self.button.update_property(
             [Gtk.AccessibleProperty.LABEL], [f"查看峰值，{alert.title}，{tip}"]
         )
-        self.reading.set_text(f"{stamp(alert.first.wall_ms)} 起   ·   {when}   {alert.reading}")
-        details = f"{alert.related}。{alert.context}。"
+        value = observation(alert.title, alert.peak, binary)
+        self.reading.set_text(f"{stamp(alert.first.wall_ms)} 起   ·   {when}   {value}")
+        details = f"{related(alert.title, alert.peak, binary)}。{alert.context}。"
         if alert.missing:
             details += f"缺测 {alert.missing}。"
         self.info.set_text(details + f"建议{alert.hint}。")
@@ -423,11 +429,17 @@ class TimelineView:
         self.cursor.set_value(self.index)
         self.busy = False
         self.follow.set_sensitive(self.selected is not None or self.archive is not None)
-        self.readout.set_text(f"{stamp(current.measured_at(self.metric))}   {reading(current, self.metric)}")
+        binary, bits = self.app.table.binary, self.app.bits
+        value = reading(current, self.metric, binary, bits)
+        self.readout.set_text(f"{stamp(current.measured_at(self.metric))}   {value}")
         self.first.set_text(stamp(self.drawing[0].wall_ms))
         self.last.set_text(stamp(self.drawing[-1].wall_ms))
         peak = select_peak(self.drawing, self.metric)
-        self.limit.set_text(f"峰值 {reading(peak, self.metric)}  ·  {stamp(peak.measured_at(self.metric))}" if peak else "本段没有有效采样")
+        if peak:
+            value = reading(peak, self.metric, binary, bits)
+            self.limit.set_text(f"峰值 {value}  ·  {stamp(peak.measured_at(self.metric))}")
+        else:
+            self.limit.set_text("本段没有有效采样")
         points = self.selection()
         if self.expired:
             note = "原采样点已超出保留范围，当前显示最早的可用记录"
@@ -443,7 +455,7 @@ class TimelineView:
         self.range_note.set_text(note + (f"  ·  {current.gap}" if current.gap else ""))
         self.chart.queue_draw()
         self.fill_details(current)
-        bounds = (self.points[0].key, current.key, self.index)
+        bounds = (self.points[0].key, current.key, self.index, binary)
         if bounds != self.event_range:
             self.event_list()
             self.event_range = bounds
@@ -466,9 +478,9 @@ class TimelineView:
                 name.set_tooltip_text(None)
                 amount.set_text("")
                 continue
-            amount.set_text(format_task(self.ranked_tasks[index], self.metric))
+            amount.set_text(format_task(self.ranked_tasks[index], self.metric, self.app.table.binary))
         self.refresh_presence()
-        self.findings.set_text(describe(current))
+        self.findings.set_text(describe(current, self.app.table.binary))
         absent = missing(current)
         resolution = f"{current.window_ms / 1000:.2f} 秒" if current.window_ms else "建立基线"
         note = f"{context(current)}。采样窗口 {resolution}。同期出现不证明因果，短于窗口的峰值可能漏采。"
@@ -539,7 +551,7 @@ class TimelineView:
                 self.events_box.insert_child_after(row.widget, previous)
             elif row.widget.get_prev_sibling() is not previous:
                 self.events_box.reorder_child_after(row.widget, previous)
-            row.update(alert)
+            row.update(alert, self.app.table.binary)
             previous = row.widget
         if lost_focus:
             (self.older_events if older else self.cursor).grab_focus()

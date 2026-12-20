@@ -1,5 +1,6 @@
 """Exercise event buttons on an isolated GTK display with known observations."""
 
+import json
 import os
 import sys
 import time
@@ -29,10 +30,12 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 from history import Consumer, Timeline, digest
-from model import ProcessTable, stamp
+from main import Monitor
+from model import stamp
 from overview import Overview
+from report import Report
 from screen import Tile
-from timeline_view import TimelineView
+from timeline_view import CHARTS
 
 
 def settle():
@@ -93,13 +96,15 @@ record = [
     sample(7, gpu_temp=95, sensor_ms=base.wall_ms + 4900),
     sample(8),
 ]
-app = SimpleNamespace(
-    timeline=Timeline(), table=ProcessTable(), dark=False, samples_current=lambda: True
-)
+app = Monitor()
+app.timeline = Timeline()
+app.samples_current = lambda: True
+app.current_page = "history"
+options = app.options()
 app.table.accept({"boot": "isolated", "sequence": 1, "processes": []})
 for item in record:
     app.timeline.remember(item)
-page = TimelineView(app)
+page = app.history_page
 window = Gtk.Window(child=page.widget, default_width=860, default_height=500)
 window.present()
 page.show()
@@ -314,6 +319,53 @@ try:
     assert page.drawing == long_page[:25]
     print("PASS zoom leaves the reversed export interval and its peak intact")
 
+    # Toggle the actual display controls while the archive is idle. There
+    # is no incoming sample to trigger a redraw or rebuild the event list.
+    pinned = sample(
+        1, memory=97, net_down=1_000_000, net_up=2_000_000, swap_out=3_000_000,
+        disk_write=40_000_000, disk_read=0,
+        tasks=(replace(worker, rss=1_000_000_000, write=40_000_000),),
+    )
+    archive = SimpleNamespace(points=[pinned], first=1, last=1, earlier=False, later=False)
+    page.use_archive(archive)
+    page.choose_index(0)
+    page.set_end()
+    page.picker.set_selected(tuple(CHARTS).index("net_down"))
+    assert "976.6 KiB/s" in page.readout.get_text()
+    memory_row = page.event_rows["内存压力", pinned.key]
+    write_row = page.event_rows["磁盘活动", pinned.key]
+    assert "953.7 MiB" in memory_row.info.get_text()
+    app.format_checks["bits"].set_active(True)
+    assert "8.0 Mbit/s" in page.readout.get_text() and "8.0 Mbit/s" in page.limit.get_text()
+    page.picker.set_selected(tuple(CHARTS).index("net_up"))
+    assert "16.0 Mbit/s" in page.readout.get_text()
+    page.picker.set_selected(tuple(CHARTS).index("disk_write"))
+    assert "38.1 MiB/s" in page.readout.get_text()
+    app.format_checks["binary"].set_active(False)
+    assert "40.0 MB/s" in page.readout.get_text() and "40.0 MB/s" in page.limit.get_text()
+    assert page.rankings[0][1].get_text() == "40.0 MB/s"
+    assert "40.0 MB/s" in write_row.reading.get_text() and "40.0 MB/s" in write_row.info.get_text()
+    assert "3.0 MB/s" in page.findings.get_text() and "3.0 MB/s" in memory_row.reading.get_text()
+    assert "1.0 GB" in memory_row.info.get_text()
+    exported = Report(page.selection(), ("net_down", "disk_write", "memory"), task=worker.key(pinned.boot))
+    raw = json.loads(b"".join(exported.chunks("json")))
+    assert raw["metrics"]["net_down"]["unit"] == "B/s"
+    assert raw["samples"][0]["values"]["net_down"] == 1_000_000
+    assert raw["samples"][0]["members"][0]["values"]["rss"] == 1_000_000_000
+    memory_row.button.emit("clicked")
+    assert page.metric == "swap_out" and "3.0 MB/s" in page.readout.get_text()
+    assert page.rankings[0][1].get_text() == "1.0 GB"
+    app.format_checks["binary"].set_active(True)
+    assert page.rankings[0][1].get_text() == "953.7 MiB"
+    assert "953.7 MiB" in memory_row.info.get_text()
+    page.picker.set_selected(tuple(CHARTS).index("net_down"))
+    app.format_checks["bits"].set_active(False)
+    assert "976.6 KiB/s" in page.limit.get_text()
+    assert page.archive is archive and page.selected == pinned.key
+    assert page.marks == [None, pinned.key] and page.selection() == [pinned]
+    assert pinned.net_down == 1_000_000 and pinned.tasks[0].rss == 1_000_000_000
+    print("PASS unit switches refresh archive values, leaders and event cards in place")
+
     app.timeline = Timeline()
     page.use_archive(None)
     settle()
@@ -339,5 +391,18 @@ try:
     assert tile.series == overview.cards["cpu"].series == [25, 0, None]
     assert tile.breaks == overview.cards["cpu"].breaks == {1}
     print("PASS overview and monitor tile retain the first value after a gap")
+
+    app.timeline.remember(replace(pinned, seq=5))
+    app.overview = overview
+    app.current_page = "overview"
+    app.format_checks["bits"].set_active(True)
+    app.format_checks["binary"].set_active(False)
+    assert overview.cards["net_down"].value.get_text() == "8.0 Mbit/s"
+    assert overview.cards["disk_write"].value.get_text() == "40.0 MB/s"
+    assert "40.0 MB/s" in overview.alert.get_text()
+    network = Tile(board, 0, {"metric": "net_down", "view": "number", "colour": "#008800"})
+    network.update([pinned])
+    assert network.number.get_text() == "8.0 Mbit/s"
+    print("PASS overview, monitor tile and archive share units while JSON uses byte values")
 finally:
     window.destroy()

@@ -35,6 +35,7 @@ class RecordView:
         self.draining = None
         self.loading = False
         self.page = None
+        self.read_info = None
         self.closed = False
         self.confirmation = None
         self.widget = box(True, 12, "content")
@@ -149,8 +150,12 @@ class RecordView:
                 f"采集器丢样 {data['engine_dropped']}    ·    界面跳帧 {data['view_dropped']}"
             )
         self.retention.set_selected((15, 30, 60).index(line.minutes))
+        binary = self.app.table.binary
+        if self.read_info:
+            count, total = self.read_info
+            self.result.set_text(f"共 {count} 点    ·    文件 {size(total, binary)}")
         self.memory_usage.set_text(
-            f"已记录 {len(line.points)} 个采样点，占用约 {size(line.estimated_bytes)}。"
+            f"已记录 {len(line.points)} 个采样点，占用约 {size(line.estimated_bytes, binary)}。"
             "按样本估算，不含界面和进程表。完全退出后清空，未记录的时段无法恢复。"
         )
         self.destination.set_text(str(self.root / "sky-insight-history"))
@@ -161,7 +166,7 @@ class RecordView:
         if rec:
             self.status.set_text(
                 f"{rec.status()}    ·    本次写入 {rec.written} 点    ·    "
-                f"文件 {size(rec.used)}    ·    丢样 {rec.dropped}"
+                f"文件 {size(rec.used, binary)}    ·    丢样 {rec.dropped}"
             )
         else:
             self.status.set_text("尚未开启长期记录")
@@ -194,6 +199,7 @@ class RecordView:
             return
         self.root = Path(path)
         self.page = None
+        self.read_info = None
         self.app.history_page.use_archive(None)
         self.result.set_text("目录已更改，请重新打开该位置的记录。")
         self.refresh()
@@ -293,6 +299,7 @@ class RecordView:
                     or self.root != root
                     or not self.delete.get_sensitive()
                 ):
+                    self.read_info = None
                     self.result.set_text("记录选择已改变，请重新打开并确认清除")
                     return
                 self.run(lambda: clear(root, page.proof), clearing=True)
@@ -310,6 +317,7 @@ class RecordView:
         if self.loading:
             return
         self.loading = True
+        self.read_info = None
         self.refresh()
         self.result.set_text("正在核对记录…")
         finish = self.app.writes.begin("记录库变更") if clearing else None
@@ -344,10 +352,8 @@ class RecordView:
             )
         else:
             self.page, info = value
-            self.result.set_text(
-                f"共 {info['count']} 点    ·    文件 {size(info['bytes'])}"
-            )
             if self.page.points:
+                self.read_info = info["count"], info["bytes"]
                 self.app.history_page.use_archive(self.page)
                 self.app.open_page("history")
             else:

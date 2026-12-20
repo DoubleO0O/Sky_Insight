@@ -173,7 +173,7 @@ class Monitor(Gtk.Application):
         self.column_checks = {}
         choices.append(label("数据口径", "muted"))
         for text, prop, enabled in [("CPU 按整机归一化", "normalized", False),
-                                    ("内存使用二进制单位", "binary", True),
+                                    ("容量和字节速率使用二进制单位", "binary", True),
                                     ("网络速率使用 bit/s", "bits", False)]:
             check = Gtk.CheckButton(label=text, active=enabled)
             check.connect("toggled", self.set_format, prop)
@@ -201,6 +201,15 @@ class Monitor(Gtk.Application):
 
     def set_format(self, widget, prop):
         setattr(self if prop == "bits" else self.table, prop, widget.get_active())
+        if prop in ("binary", "bits"):
+            if "dashboard" in vars(self):
+                self.dashboard.refresh(force=True)
+            if self.current_page == "history":
+                self.history_page.show()
+            elif self.current_page == "links":
+                self.links.update()
+            elif self.current_page == "record":
+                self.record.refresh()
         self.render()
 
     def layout(self):
