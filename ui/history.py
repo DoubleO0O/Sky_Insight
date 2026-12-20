@@ -189,17 +189,32 @@ def digest(frame, pins, top=TOP):
     def pressure(resource):
         return sys.get("pressure", {}).get(resource, {}).get("stalled")
 
-    def disk_usage(task):
-        rates = task.get("io_rates") or {}
-        return (rates.get("read") or 0) + (rates.get("write") or 0)
-
     chosen = {}
-    for column in ("cpu", "rss", "io"):
-        def value(p, field=column):
-            return disk_usage(p) if field == "io" else p.get(field)
-        candidates = (p for p in tasks if value(p) is not None and (column != "io" or value(p) > 0))
-        for task in nlargest(top, candidates, key=value):
+
+    def retain(rows):
+        # Match the timeline's PID tie-breaker, independent of procfs order.
+        for _, task in nlargest(top, rows, key=lambda row: (row[0], -row[1]["pid"])):
             chosen[identity(frame, task)] = task
+
+    retain((p["cpu"], p) for p in tasks if p.get("cpu") is not None)
+    retain((p["rss"], p) for p in tasks if p.get("rss") is not None)
+    # Separate charts need their own leaders. A single known direction is
+    # usable on that chart, but cannot compete with a measured read+write total.
+    readers, writers, combined = [], [], []
+    for task in tasks:
+        rates = task.get("io_rates")
+        if not rates:
+            continue
+        read, write = rates.get("read"), rates.get("write")
+        if read:
+            readers.append((read, task))
+        if write:
+            writers.append((write, task))
+        if read is not None and write is not None and (read or write):
+            combined.append((read + write, task))
+    retain(readers)
+    retain(writers)
+    retain(combined)
     partner_count = 0
     for task in tasks:
         if task.get("gallery") and partner_count < PARTNER_LIMIT:

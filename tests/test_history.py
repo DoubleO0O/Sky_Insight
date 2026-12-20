@@ -111,4 +111,55 @@ class HistoryTests(unittest.TestCase):
         frame["processes"] = [dict(frame["processes"][0], pid=p, cpu=p, rss=160-p) for p in range(1, 141)]
         point = digest(frame, {("demo", 65, 1)}, top=4)
         self.assertIn(65, [p.pid for p in point.tasks])
-        self.assertLessEqual(len(point.tasks), 4 * 3 + 1)
+        self.assertLessEqual(len(point.tasks), 4 * 2 + 1)  # No I/O readings.
+
+    def test_busy_readers_cannot_hide_writers_or_the_reverse(self):
+        frame = sample(1)
+        base = frame["processes"][0]
+        for busy, other in (("read", "write"), ("write", "read")):
+            with self.subTest(busy=busy):
+                frame["processes"] = [
+                    dict(base, pid=i, cpu=10, rss=2000, io_rates={busy: 50, other: 0})
+                    for i in range(1, 6)
+                ] + [
+                    dict(base, pid=i, cpu=0, rss=20, io_rates={busy: 0, other: 50 - i})
+                    for i in range(6, 16)
+                ]
+                point = digest(frame, set())
+                self.assertEqual(sorted(t.pid for t in point.tasks), list(range(1, 11)))
+                leader = max(point.tasks, key=lambda t: getattr(t, other))
+                self.assertEqual((leader.pid, getattr(leader, other)), (6, 44))
+
+    def test_combined_ranking_needs_both_directions_and_deduplicates_pins(self):
+        frame = sample(1)
+        base = frame["processes"][0]
+        pairs = [(900, None), (None, 800), (80, 70), (0, 0), (None, None)]
+        frame["processes"] = [
+            dict(base, pid=i, cpu=None, rss=None, io_rates={"read": read, "write": write})
+            for i, (read, write) in enumerate(pairs, 1)
+        ]
+        point = digest(frame, {("demo", 2, 1), ("demo", 5, 1)}, top=1)
+        self.assertEqual(sorted(t.pid for t in point.tasks), [1, 2, 3, 5])
+        self.assertEqual(sorted(t.pid for t in point.tasks if t.pinned), [2, 5])
+        self.assertEqual([t.io_rate for t in point.tasks if t.io_rate is not None], [150])
+
+    def test_disjoint_rankings_and_pins_have_a_fixed_upper_bound(self):
+        frame = sample(1)
+        base = frame["processes"][0]
+        frame["processes"] = [
+            dict(base, pid=i, cpu=int(i < 5), rss=int(5 <= i < 9),
+                 io_rates={"read": read, "write": write})
+            for i, (read, write) in enumerate(
+                [(0, 0)] * 8 + [(90, 0), (0, 90), (60, 60)] * 4 + [(0, 0)] * 120, 1
+            )
+        ]
+        point = digest(frame, {("demo", 126, 1)}, top=4)
+        self.assertEqual(sorted(t.pid for t in point.tasks), [*range(1, 21), 126])
+
+    def test_equal_readings_use_the_same_pid_order_as_the_chart(self):
+        frame = sample(1)
+        base = frame["processes"][0]
+        frame["processes"] = [
+            dict(base, pid=i, io_rates={"read": 42, "write": 3}) for i in reversed(range(1, 21))
+        ]
+        self.assertEqual([t.pid for t in digest(frame, set(), top=2).tasks], [1, 2])

@@ -161,6 +161,45 @@ try:
     assert "writer" in page.rankings[0][0].get_text()
     print("PASS subthreshold busy time cannot move the CPU wait peak")
 
+    frame = {
+        "boot": "isolated",
+        "sequence": 1,
+        "wall_ms": base.wall_ms,
+        "elapsed_ms": 1000,
+        "window_ms": 1000,
+        "processes": [
+            {
+                "pid": i,
+                "start": i,
+                "name": "busy-reader",
+                "cpu": 5,
+                "rss": 12 * mib,
+                "io_rates": {"read": 50 * mib, "write": 0},
+            }
+            for i in range(1, 6)
+        ],
+    }
+    frame["processes"].append(
+        {
+            "pid": 6,
+            "start": 55,
+            "name": "quiet-writer",
+            "cpu": 0,
+            "rss": mib,
+            "io_rates": {"read": 0, "write": 40 * mib},
+        }
+    )
+    mixed = replace(digest(frame, set()), disk_write=40 * mib)
+    page.use_archive(
+        SimpleNamespace(points=[mixed], first=1, last=1, earlier=False, later=False)
+    )
+    event_button("磁盘活动").emit("clicked")
+    settle()
+    assert page.metric == "disk_write"
+    assert "quiet-writer" in page.rankings[0][0].get_text()
+    assert page.rankings[0][1].get_text() == "40.0 MiB/s"
+    print("PASS write leader remains visible alongside five heavier readers")
+
     # A live sample can arrive between Tab and Space, or while GTK is
     # animating activation. Only the same event may keep the focused button.
     app.timeline = Timeline()
