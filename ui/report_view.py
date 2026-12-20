@@ -159,7 +159,12 @@ class ReportWindow:
             doc = Report(points, metrics, **key)
             return doc, kind, preview(doc, kind)
 
-        self.pending = self.pool.submit(run)
+        try:
+            self.pending = self.pool.submit(run)
+        except (RuntimeError, OSError, MemoryError):
+            self.create.set_sensitive(True)
+            self.status.set_text("无法启动预览，请稍后重试")
+            return
         self.pending.add_done_callback(lambda f: GLib.idle_add(self.prepared, f))
 
     def prepared(self, job):
@@ -179,7 +184,7 @@ class ReportWindow:
         except ValueError as exc:
             self.status.set_text(str(exc))
             return GLib.SOURCE_REMOVE
-        except (OSError, RuntimeError, ImportError, GLib.Error, TypeError):
+        except (OSError, RuntimeError, ImportError, GLib.Error, TypeError, MemoryError, OverflowError):
             self.status.set_text("预览生成失败，请检查图片组件或改用文字格式")
             return GLib.SOURCE_REMOVE
         self.rendered = (doc, kind, result)
@@ -214,31 +219,44 @@ class ReportWindow:
         self.publish(path)
 
     def publish(self, path):
-        if self.saving or not self.rendered:
+        if self.closed or self.saving or not self.rendered:
             return
+        finish = self.app.writes.begin("报告")
         self.saving = True
         doc, kind, proof = self.rendered
         self.window.set_sensitive(False)
         self.status.set_text("正在保存…")
-        future = self.pool.submit(
-            write_new, path, doc, kind, proof["sha256"], image=proof["preview"] if kind == "png" else None
-        )
-        future.add_done_callback(lambda f: GLib.idle_add(self.saved, f))
+        try:
+            future = self.pool.submit(
+                write_new, path, doc, kind, proof["sha256"], image=proof["preview"] if kind == "png" else None
+            )
+        except (RuntimeError, OSError, MemoryError):
+            self.complete(finish, "无法启动保存，请稍后重试")
+            return
+        future.add_done_callback(lambda f: GLib.idle_add(self.saved, f, finish))
 
-    def saved(self, future):
-        self.saving = False
-        if self.closed:
-            return GLib.SOURCE_REMOVE
-        self.window.set_sensitive(True)
+    def saved(self, future, finish):
+        error = None
         try:
             future.result()
         except FileExistsError:
-            self.status.set_text("文件已存在，请选择新名称")
-        except (OSError, ValueError):
-            self.status.set_text("无法保存，请检查磁盘空间、目录权限与文件系统支持")
-        else:
-            self.status.set_text("报告已保存，与预览校验值一致")
+            error = "文件已存在，请选择新名称"
+        except Exception:  # noqa: BLE001 - never expose a private path or strand the close request.
+            error = "无法保存，请检查磁盘空间、目录权限与文件系统支持"
+        self.complete(finish, error)
         return GLib.SOURCE_REMOVE
+
+    def complete(self, finish, error):
+        self.saving = False
+        try:
+            if not self.closed:
+                self.window.set_sensitive(True)
+                self.status.set_text(error or "报告已保存，与预览校验值一致")
+            elif error and self.app.window:
+                self.app.notice("报告未保存。" + error)
+        finally:
+            # This may close the window or replace this process with the recorder.
+            finish(error)
 
     def close(self, *_):
         self.closed = True

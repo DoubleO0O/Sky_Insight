@@ -1,5 +1,6 @@
-"""Close with real dashboard and login preference updates in flight."""
+"""Close with report, dashboard and login preference updates in flight."""
 
+import hashlib
 import os
 import sys
 import tempfile
@@ -27,14 +28,96 @@ else:
 from layouts import LayoutFile
 from login import Login
 from main import GLib, Monitor
+from report_view import ReportWindow, write_new
 
 errors = []
+report_gate = threading.Event()
+report_waiting = threading.Event()
 layout_gate = threading.Event()
 login_gate = threading.Event()
 layout_waiting = threading.Event()
 login_waiting = threading.Event()
 real_save = LayoutFile.save
 real_change = Login.change
+
+
+def delayed_report(*args, **kwargs):
+    report_waiting.set()
+    if not report_gate.wait(10):
+        raise TimeoutError("Report could not drain")
+    return write_new(*args, **kwargs)
+
+
+def report_check():
+    for _ in range(100):
+        if app.timeline.points:
+            break
+        yield 50
+    path = root / "sample.txt"
+    path.write_bytes(b"keep")
+    panel = app.report_window = ReportWindow(app, app.timeline.points)
+    with patch.object(panel.pool, "submit", side_effect=RuntimeError):
+        panel.prepare()
+        assert panel.create.get_sensitive() and not panel.save.get_sensitive()
+    panel.prepare()
+    for _ in range(160):
+        if panel.rendered:
+            break
+        yield 40
+    assert panel.rendered
+    with patch.object(panel.pool, "submit", side_effect=MemoryError):
+        panel.publish(path)
+        assert panel.window.get_sensitive() and not app.writes.active and not panel.saving
+    panel.publish(path)
+    panel.window.close()
+    report_gate.set()
+    for _ in range(140):
+        if not panel.saving:
+            break
+        yield 40
+    assert not app.writes.active and "已存在" in app.message.get_text()
+    print("PASS export startup retry and visible error on a dismissed report", flush=True)
+    app.keep = True
+    with patch.object(app, "begin_transfer") as transfer:
+        for attempt in ("duplicate", "save"):
+            report_gate.clear()
+            report_waiting.clear()
+            panel = app.report_window = ReportWindow(app, app.timeline.points)
+            for _ in range(160):
+                if panel.rendered:
+                    break
+                yield 40
+            assert panel.rendered, panel.status.get_text()
+            approved = panel.rendered[2]["sha256"]
+            panel.publish(path)
+            for _ in range(100):
+                if report_waiting.is_set():
+                    break
+                yield 30
+            assert report_waiting.is_set()
+            panel.window.close()
+            assert app.report_window is None
+            app.window.close()
+            yield 100
+            assert app.writes.active and not transfer.called, "export lost during handoff"
+            report_gate.set()
+            for _ in range(140):
+                if not app.writes.active and (app.writes.prompt or transfer.called):
+                    break
+                yield 40
+            assert not app.writes.active
+            if attempt == "duplicate":
+                assert app.writes.failed and "已存在" in app.writes.detail.get_text()
+                assert not transfer.called and path.read_bytes() == b"keep"
+                app.writes.prompt.close()
+                path.unlink()
+                print("PASS report collision remains visible after closing the preview", flush=True)
+            else:
+                transfer.assert_called_once_with()
+                assert hashlib.sha256(path.read_bytes()).hexdigest() == approved
+                assert not list(root.glob(".sky-report-*"))
+                print("PASS approved report fully published before background transfer", flush=True)
+    app.keep = False
 
 
 def delayed_save(self, data):
@@ -65,6 +148,7 @@ def steps():
         ):
             break
         yield 50
+    yield from report_check()
     app.open_page("dashboard")
     board = app.dashboard
     assert not board.busy and board.save_button.get_sensitive()
@@ -126,6 +210,7 @@ with tempfile.TemporaryDirectory() as temp:
     app = Monitor()
     scenario = steps()
     with (
+        patch("report_view.write_new", delayed_report),
         patch.object(LayoutFile, "save", delayed_save),
         patch.object(Login, "change", delayed_change),
     ):
@@ -138,6 +223,7 @@ with tempfile.TemporaryDirectory() as temp:
         if installed:
             result["opt_out_saved"] = not Login().active()
         print("TEST at application return", result, flush=True)
+        report_gate.set()
         layout_gate.set()
         login_gate.set()
         for worker in threading.enumerate():
