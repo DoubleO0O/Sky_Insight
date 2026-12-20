@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sky Insight Emergency
+Name[zh_CN]=天空洞察 · 应急进程表
+Comment=Open a separate process table without history or hardware probes
+Comment[zh_CN]=独立打开轻量进程表，跳过历史与硬件探测
+Exec=sky-insight --emergency
+TryExec=sky-insight
+Icon=io.github.DoubleO0O.SkyInsight
+Terminal=false
+Categories=System;Monitor;GTK;
+StartupNotify=true

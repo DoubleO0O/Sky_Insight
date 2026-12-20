@@ -1,0 +1,12 @@
+[Unit]
+Description=Sky Insight memory recording, enabled by the current user
+Documentation=https://github.com/DoubleO0O/Sky_Insight
+ConditionPathExists=%E/sky-insight/login-enabled
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/sky-insight --login
+Restart=no
+TimeoutStopSec=8
